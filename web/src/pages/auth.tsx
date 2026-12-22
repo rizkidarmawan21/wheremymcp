@@ -1,5 +1,4 @@
-import { CableIcon } from "lucide-react"
-
+import { Brand } from "@/components/brand"
 import { useDialogs } from "@/components/dialogs"
 import { Form } from "@/components/form"
 import { useOwner } from "@/components/owner"
@@ -10,9 +9,8 @@ import { api } from "@/lib/api"
 function AuthCard({ title, description, children }: { title: string; description: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-center gap-2 font-semibold">
-        <CableIcon className="size-5" aria-hidden="true" />
-        WhereMyMCP
+      <div className="flex items-center justify-center gap-2">
+        <Brand />
       </div>
       <Card>
         <CardHeader>

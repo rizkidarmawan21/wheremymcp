@@ -20,7 +20,7 @@ export function ApprovalsPage() {
   })
   return (
     <>
-      <PageHeader title="Approvals" description="Allow one exact call that an agent may not make on its own. Delete tools always need this; write tools do unless their server lets them run directly." />
+      <PageHeader description="Allow one exact call that an agent may not make on its own. Delete tools always need this; write tools do unless their server lets them run directly." />
       <Load query={query}>
         {({ clients, tools }) =>
           clients.length && tools.length ? (

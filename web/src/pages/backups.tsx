@@ -41,7 +41,7 @@ export function BackupsPage() {
     })
   return (
     <>
-      <PageHeader title="Backups" description="A full, encrypted copy of this instance. Restore one from the command line.">
+      <PageHeader description="A full, encrypted copy of this instance. Restore one from the command line.">
         <Button onClick={create}>
           <PlusIcon />
           Create backup
@@ -50,7 +50,7 @@ export function BackupsPage() {
       <Load query={query}>
         {(backups) =>
           backups.length ? (
-            <ul className="divide-y rounded-xl border">
+            <ul className="divide-y rounded-lg border">
               {backups.map((backup) => (
                 <li key={backup.name} className="flex flex-wrap items-center gap-3 px-4 py-3">
                   <div className="min-w-0 flex-1 basis-48">
@@ -79,7 +79,7 @@ export function BackupsPage() {
             </ul>
           ) : (
             <EmptyState icon={<ArchiveIcon />} title="No backups yet" description="Create one, then test restoring it once in an empty folder.">
-              <Button onClick={create}>Create backup</Button>
+              <Button variant="outline" onClick={create}>Create backup</Button>
             </EmptyState>
           )
         }

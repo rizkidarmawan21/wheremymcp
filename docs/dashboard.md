@@ -1,14 +1,14 @@
 # Owner dashboard
 
-The dashboard is a React application in `web/`, built with Vite, Tailwind CSS and shadcn/ui components. The build writes static files to `public/`, which the Fastify app serves from the same origin. Fonts and icons are bundled; the page makes no request to another host and has no analytics.
+The dashboard is a React application in `web/`, built with Vite, Tailwind CSS and shadcn/ui components. [web/DESIGN.md](../web/DESIGN.md) describes its look. The build writes static files to `public/`, which the Fastify app serves from the same origin. Fonts and icons are bundled; the page makes no request to another host and has no analytics.
 
 ## Pages
 
 | Page | Owner operations |
 | --- | --- |
 | First run and login | Claim with the local setup token; save one-time recovery codes; log in with password and, with MFA, a TOTP or recovery code; the session's CSRF token is recovered after a reload. |
-| Overview | Remaining setup steps; counts; tool calls of the last 14 days; recent audit events. **Stop gateway** is available on every page. |
-| MCP servers | Add a server, optionally enabling its tools and granting them to the Default profile in the same step; enable the tools of several servers at once; write policy; refresh, edit, activate, disable and delete. |
+| Overview | Remaining setup steps; calls and failures of the last 7 days; enabled tools and active clients; tool calls per day for 7, 30 or 90 days; servers, with problems first; recent events. **Stop gateway** is available on every page. |
+| MCP servers | Add a server by URL or by command, optionally enabling its tools and granting them to the Default profile in the same step; enable the tools of several servers at once; write policy; refresh, edit, activate, disable and delete. |
 | Tools | Search and filter; read the description, schema and fingerprint; compare a changed tool with the version that was enabled; correct its type; enable or turn off. |
 | Accounts | Bearer tokens, API keys, GitHub, Google, Slack and OAuth logins for remote MCP servers; replace, revoke and delete. |
 | Skills | Preview, import, review, approve and delete skill files. Installing them remains a CLI operation. |

@@ -12,7 +12,7 @@ export function SettingsPage() {
   })
   return (
     <>
-      <PageHeader title="Settings" description="Everything else is set in the environment before the instance starts.">
+      <PageHeader description="Everything else is set in the environment before the instance starts.">
         <ReloadButton query={query} />
       </PageHeader>
       <Load query={query}>

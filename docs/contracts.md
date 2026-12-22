@@ -14,14 +14,14 @@ Database tables are defined in `src/core.ts`. All opaque IDs are UUID strings un
 - `management_client(id TEXT PRIMARY KEY, name TEXT, scopes TEXT JSON array, token_hash TEXT UNIQUE, status TEXT, expires_at INTEGER NOT NULL, created_at INTEGER, last_used INTEGER)`; separate configuration-administration tokens, never ordinary gateway tokens.
 - `connection(id TEXT PRIMARY KEY, provider TEXT, alias TEXT UNIQUE, status TEXT, identity TEXT, scopes TEXT JSON array, credential TEXT encrypted, config TEXT JSON object, expires_at INTEGER, created_at INTEGER)`.
 - `oauth_state(id TEXT PRIMARY KEY, connection_id TEXT, verifier TEXT encrypted, session_id TEXT, expires_at INTEGER)`.
-- `upstream(id TEXT PRIMARY KEY, name TEXT, url TEXT, connection_id TEXT REFERENCES connection, status TEXT, allowed_private_ips TEXT JSON array, timeout_ms INTEGER, created_at INTEGER, write_policy TEXT)`; `write_policy` is `approve` (default) or `allow`.
+- `upstream(id TEXT PRIMARY KEY, name TEXT, url TEXT, connection_id TEXT REFERENCES connection, status TEXT, allowed_private_ips TEXT JSON array, timeout_ms INTEGER, created_at INTEGER, write_policy TEXT, launch TEXT)`; `write_policy` is `approve` (default) or `allow`. `launch` is the encrypted `{command,args,env}` of a stdio server, whose URL is `stdio://<id>`.
 - `tool(id TEXT PRIMARY KEY, upstream_id TEXT REFERENCES upstream ON DELETE CASCADE, name TEXT, gateway_name TEXT UNIQUE, description TEXT, input_schema TEXT JSON, annotations TEXT JSON, fingerprint TEXT, approved_fingerprint TEXT, risk TEXT, enabled INTEGER, UNIQUE(upstream_id,name))`.
 - `profile_grant(profile_id TEXT REFERENCES profile ON DELETE CASCADE, tool_id TEXT REFERENCES tool ON DELETE CASCADE, connection_id TEXT REFERENCES connection ON DELETE RESTRICT, action_class TEXT, PRIMARY KEY(profile_id,tool_id))`. Connection IDs must match the tool's upstream connection. Read, write, delete are owner-assigned classifications. Write/delete require explicit grants. Delete always needs a one-use approval record; Write needs one unless the server's `write_policy` is `allow`.
 - `approval(id TEXT PRIMARY KEY, client_id TEXT, tool_id TEXT, arguments_hash TEXT, expires_at INTEGER, used_at INTEGER)`.
 - `audit_event(id TEXT PRIMARY KEY, ts INTEGER, principal TEXT, action TEXT, resource TEXT, outcome TEXT, detail TEXT, latency_ms INTEGER, profile_id TEXT, account_id TEXT, account_alias TEXT)`; detail contains controlled codes only. Profile/account fields support indexed audit filters and historical alias search.
 - `skill(id TEXT PRIMARY KEY, name TEXT, source TEXT, digest TEXT, content TEXT JSON file map, approved INTEGER, created_at INTEGER)`.
 - `settings(key TEXT PRIMARY KEY, value TEXT)`.
-- `schema_migration(version INTEGER PRIMARY KEY, applied_at INTEGER)`; current schema version 5. Every upgrade runs in a transaction after checkpointing and writing a mode-0600 pre-migration SQLite copy.
+- `schema_migration(version INTEGER PRIMARY KEY, applied_at INTEGER)`; current schema version 6. Every upgrade runs in a transaction after checkpointing and writing a mode-0600 pre-migration SQLite copy.
 
 ## Core types
 
@@ -61,7 +61,7 @@ Database tables are defined in `src/core.ts`. All opaque IDs are UUID strings un
 ## Gateway dashboard contracts
 
 - `GET /api/v1/upstreams` returns `{upstreams}`.
-- `POST /api/v1/upstreams` body `{name,url,connection_id?,allowed_private_ips?:[],timeout_ms?}` returns `{upstream}`.
+- `POST /api/v1/upstreams` body `{name,url,connection_id?,allowed_private_ips?:[],timeout_ms?}` or, for a stdio server, `{name,command,args?:[],env?:{},timeout_ms?,password,totp?}` returns `{upstream}`. `launch` in a response lists the names of the variables, never their values. `PATCH` accepts the same launch fields; an `env` value of `null` keeps the stored one. A changed launch needs the password, pauses the server and resets `write_policy`. Delegated management calls cannot set a launch.
 - `POST /api/v1/upstreams/:id/refresh`; `POST /api/v1/upstreams/:id/approve`; `POST /api/v1/upstreams/:id/disable`.
 - `GET /api/v1/tools` returns `{tools}` including parsed input_schema/annotations.
 - `POST /api/v1/tools/:id/approve` body `{risk:'read'|'write'|'delete',enabled:true|false}`.

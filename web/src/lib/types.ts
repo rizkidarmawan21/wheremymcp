@@ -11,7 +11,11 @@ export interface Server {
   timeout_ms: number
   created_at: number
   write_policy: "approve" | "allow"
+  /** Set for a server that the gateway starts itself. `env` lists names; values never leave the gateway. */
+  launch?: { command: string; args: string[]; env: string[] }
 }
+/** What reaches the server: its URL, or the command that starts it. */
+export const serverAddress = ({ url, launch }: Server) => (launch ? [launch.command, ...launch.args].join(" ") : url)
 export interface Tool {
   id: string
   upstream_id: string

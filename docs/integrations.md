@@ -10,6 +10,17 @@ Private endpoints require an owner-approved list of exact IP addresses. Public D
 
 The gateway bounds request/response size, schema complexity, connection count, tool count, invocation time, stream events, and audit retention. These are resource protections, not license limits. Current limits and supported MCP revisions are recorded in [gateway compatibility](compatibility/gateway.md). Tool output is untrusted data; it cannot modify policies or execute hub code.
 
+## Stdio servers
+
+Under **MCP servers**, choose **By running a command (stdio)** and enter the command, one argument per line, and one `NAME=value` per line for its environment. Adding or changing a command needs the owner password. Values are encrypted and never shown again.
+
+- The gateway starts the command on first use, without a shell, and shares that one process among all agents. It stops after 10 minutes without calls, and when you change, disable or delete the server, stop the gateway or shut it down. A process that crashed starts again on the next call. At most 32 run at once.
+- Starting may take up to 60 seconds, so that `npx` can download a package. The server's timeout covers each call after that.
+- All agents act as the same account on that server. Do not use a server that keeps state for one user or conversation.
+- The process runs with the rights of the gateway and without a sandbox. Read [SECURITY.md](../SECURITY.md#security-boundaries) first, and pin package versions, such as `package@1.2.3`.
+- Commands are not part of the exported configuration. Encrypted backups include them.
+- In the container, the file system is read-only except `/data` and a 64 MB `/tmp`, and only Node.js is installed. For `npx`, set `npm_config_cache=/tmp/npm`. Run the gateway from source, or build your own image, for commands that need more.
+
 ## GitHub
 
 Create a connection with provider `github`. For browser authorization, configure a BYO OAuth or GitHub App client ID in `config.client_id` and supply its client secret through the secret field. Register the exact callback `http://127.0.0.1:8080/oauth/callback/github` for the default local deployment, or the configured HTTPS origin for public mode. Start OAuth from the connection row. The flow uses S256 PKCE and a one-use, session-bound state. An app still controls its own repository permissions and installation grants.

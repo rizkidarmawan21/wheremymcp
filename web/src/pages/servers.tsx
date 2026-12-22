@@ -3,7 +3,7 @@ import { MoreHorizontalIcon, PlusIcon, ServerIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { attempt, useDialogs } from "@/components/dialogs"
-import { Form, type FieldSpec } from "@/components/form"
+import { Form, useOwnerFields, type FieldSpec } from "@/components/form"
 import { EmptyState, Load, PageHeader, ReloadButton, Status, type Tone } from "@/components/page"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -11,7 +11,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ApiError, useQuery, v1 } from "@/lib/api"
 import { plural } from "@/lib/format"
-import { serverReady, usable, type Connection, type Grant, type Profile, type Server, type Tool } from "@/lib/types"
+import { serverAddress, serverReady, usable, type Connection, type Grant, type Profile, type Server, type Tool } from "@/lib/types"
 
 const states: Record<string, [Tone, string]> = {
   active: ["good", "Active"],
@@ -64,6 +64,22 @@ async function grantToDefault(serverIds: string[]) {
   await v1(`profiles/${profile.id}/grants`, "PUT", { grants: [...next.values()] })
 }
 
+/** Reads NAME=value lines. While editing, a line with only a name keeps the stored value. */
+function parseEnv(lines: string[], stored: string[] = []) {
+  return Object.fromEntries(
+    lines.map((line) => {
+      const split = line.indexOf("=")
+      const name = (split < 0 ? line : line.slice(0, split)).trim()
+      if (split >= 0) return [name, line.slice(split + 1)]
+      if (stored.includes(name)) return [name, null]
+      throw new Error(`Write the environment variable ${name} as ${name}=value.`)
+    })
+  )
+}
+const isCommand = (values: Record<string, unknown>) => values.transport === "stdio"
+const launchChanged = ({ launch }: Server) => (values: Record<string, unknown>) =>
+  !!launch && (values.command !== launch.command || values.args !== launch.args.join("\n") || values.env !== launch.env.join("\n"))
+
 export function ServersPage() {
   const { open, close, confirm } = useDialogs()
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -75,16 +91,48 @@ export function ServersPage() {
     ])
     return { servers: servers.upstreams, connections: connections.connections, tools: tools.tools }
   })
+  const ownerFields = useOwnerFields()
 
   const fields = (server?: Server): FieldSpec[] => {
     const native = server?.url.startsWith("native://")
     const accounts = query.data?.connections.filter((item) => usable(item) || item.id === server?.connection_id) ?? []
+    const remote = server ? undefined : (values: Record<string, unknown>) => !isCommand(values)
+    const local = server ? undefined : isCommand
     return [
       { name: "name", label: "Name", required: true, value: server?.name, maxLength: 120, placeholder: "GitHub", hint: server ? "Existing tool names keep their current prefix." : "Agents see it in tool names, such as github__create_issue." },
-      ...(native
+      ...(server
         ? []
         : ([
-            { name: "url", label: "MCP URL", type: "url", required: true, value: server?.url, placeholder: "https://example.com/mcp" },
+            {
+              name: "transport",
+              label: "How the gateway reaches it",
+              type: "select",
+              options: [
+                { value: "streamable_http", label: "At a URL" },
+                { value: "stdio", label: "By running a command (stdio)" },
+              ],
+            },
+          ] satisfies FieldSpec[])),
+      ...(!server || server.launch
+        ? ([
+            { name: "command", label: "Command", required: true, value: server?.launch?.command, placeholder: "npx", when: local, hint: "It runs on the gateway's machine with the gateway's rights. Only add commands you trust." },
+            { name: "args", label: "Arguments", type: "lines", value: server?.launch?.args, placeholder: "-y\npackage-name", when: local, hint: "One per line, without quotes." },
+            {
+              name: "env",
+              label: "Environment variables",
+              type: "lines",
+              value: server?.launch?.env,
+              placeholder: "API_TOKEN=your token",
+              when: local,
+              hint: server ? "A name on its own keeps its stored value. Write NAME=value to replace it." : "One NAME=value per line. Values are encrypted and never shown again.",
+            },
+            ...ownerFields.map((field) => ({ ...field, when: server ? launchChanged(server) : local })),
+          ] satisfies FieldSpec[])
+        : []),
+      ...(native || server?.launch
+        ? []
+        : ([
+            { name: "url", label: "MCP URL", type: "url", required: true, value: server?.url, placeholder: "https://example.com/mcp", when: remote },
             {
               name: "connection_id",
               label: "Account",
@@ -92,6 +140,7 @@ export function ServersPage() {
               value: server?.connection_id ?? "",
               options: [{ value: "", label: "No account needed" }, ...accounts.map((item) => ({ value: item.id, label: `${item.alias} (${item.provider})` }))],
               hint: "Add tokens and OAuth logins under Accounts first.",
+              when: remote,
             },
             {
               name: "allowed_private_ips",
@@ -100,6 +149,7 @@ export function ServersPage() {
               value: server?.allowed_private_ips,
               placeholder: "127.0.0.1",
               hint: "Only for a server on your own machine or network. One exact address per line.",
+              when: remote,
             },
           ] satisfies FieldSpec[])),
       { name: "timeout_ms", label: "Timeout (milliseconds)", type: "number", required: true, min: 100, max: 60000, value: server?.timeout_ms ?? 15000 },
@@ -109,7 +159,6 @@ export function ServersPage() {
   const add = () =>
     open({
       title: "Add MCP server",
-      description: "The server must use Streamable HTTP.",
       body: (
         <Form
           submit="Add server"
@@ -120,6 +169,7 @@ export function ServersPage() {
             { name: "grant", label: "Give the Default profile access", type: "switch", value: true, when: (values) => !!values.trust },
           ]}
           onSubmit={async ({ trust, allow_writes, grant, ...data }) => {
+            if (data.env) data.env = parseEnv(data.env)
             const { upstream } = await v1<{ upstream: Server }>("upstreams", "POST", data)
             close()
             if (trust)
@@ -179,14 +229,20 @@ export function ServersPage() {
   const edit = (server: Server) =>
     open({
       title: `Edit ${server.name}`,
-      description: "A new URL, account or private address pauses the server until you enable its tools again.",
+      description: server.launch
+        ? "A new command, argument or variable needs your password and pauses the server until you enable its tools again."
+        : "A new URL, account or private address pauses the server until you enable its tools again.",
       body: (
         <Form
           submit="Save changes"
           fields={[...fields(server), { ...writesField, value: server.write_policy === "allow" }]}
           onSubmit={async ({ allow_writes, ...data }) => {
+            // Without a password field the launch did not change, and sending it would ask for one.
+            const relaunched = "password" in data
+            if (relaunched) data.env = parseEnv(data.env, server.launch?.env)
+            else for (const key of ["command", "args", "env"]) delete data[key]
             const changed = "url" in data ? { ...data, connection_id: data.connection_id ?? null } : data
-            const moved = "url" in data && (data.url !== server.url || (data.connection_id ?? null) !== server.connection_id)
+            const moved = relaunched || ("url" in data && (data.url !== server.url || (data.connection_id ?? null) !== server.connection_id))
             const policy = allow_writes ? "allow" : "approve"
             // Trust does not carry over to a new endpoint unless it was chosen in this same edit.
             await v1(`upstreams/${server.id}`, "PATCH", moved && policy === server.write_policy ? changed : { ...changed, write_policy: policy })
@@ -209,7 +265,7 @@ export function ServersPage() {
 
   return (
     <>
-      <PageHeader title="MCP servers" description="Every server you add here becomes available to all your agents through one connection.">
+      <PageHeader description="Every server you add here becomes available to all your agents through one connection.">
         <ReloadButton query={query} />
         <Button onClick={add}>
           <PlusIcon />
@@ -220,8 +276,8 @@ export function ServersPage() {
         {({ servers, connections, tools }) => {
           if (!servers.length)
             return (
-              <EmptyState icon={<ServerIcon />} title="No servers yet" description="Add the URL of a remote MCP server to start collecting tools in one place.">
-                <Button onClick={add}>Add server</Button>
+              <EmptyState icon={<ServerIcon />} title="No servers yet" description="Add the URL of an MCP server, or the command that starts one, to collect their tools in one place.">
+                <Button variant="outline" onClick={add}>Add server</Button>
               </EmptyState>
             )
           const chosen = servers.filter((server) => selected.has(server.id))
@@ -238,7 +294,7 @@ export function ServersPage() {
                   </Button>
                 </div>
               )}
-              <div className="overflow-hidden rounded-xl border">
+              <div className="overflow-hidden rounded-lg border">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -281,8 +337,8 @@ export function ServersPage() {
                           </TableCell>
                           <TableCell className="max-w-40 sm:max-w-72">
                             <p className="truncate font-medium">{server.name}</p>
-                            <p className="truncate text-xs text-muted-foreground" title={server.url}>
-                              {server.url}
+                            <p className="truncate font-mono text-xs text-muted-foreground" title={serverAddress(server)}>
+                              {serverAddress(server)}
                             </p>
                           </TableCell>
                           <TableCell>

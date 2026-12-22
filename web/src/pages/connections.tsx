@@ -156,7 +156,7 @@ export function ConnectionsPage() {
 
   return (
     <>
-      <PageHeader title="Accounts" description="Tokens and logins that the gateway uses to reach your servers. Agents never see them.">
+      <PageHeader description="Tokens and logins that the gateway uses to reach your servers. Agents never see them.">
         <ReloadButton query={query} />
         <Button onClick={add}>
           <PlusIcon />
@@ -166,7 +166,7 @@ export function ConnectionsPage() {
       <Load query={query}>
         {(connections) =>
           connections.length ? (
-            <div className="overflow-hidden rounded-xl border">
+            <div className="overflow-hidden rounded-lg border">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -249,7 +249,7 @@ export function ConnectionsPage() {
             </div>
           ) : (
             <EmptyState icon={<KeyRoundIcon />} title="No accounts yet" description="Add one when a server needs a token, an API key or an OAuth login.">
-              <Button onClick={add}>Add account</Button>
+              <Button variant="outline" onClick={add}>Add account</Button>
             </EmptyState>
           )
         }

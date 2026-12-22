@@ -56,7 +56,7 @@ export function AuditPage() {
     })
   return (
     <>
-      <PageHeader title="Audit log" description="Who did what, and whether it was allowed. Arguments and results are never recorded.">
+      <PageHeader description="Who did what, and whether it was allowed. Arguments and results are never recorded.">
         {count > 0 && (
           <Button variant="ghost" onClick={() => setFilters({})}>
             Clear filters
@@ -103,7 +103,7 @@ function Events({ filters }: { filters: Record<string, string> }) {
         if (!rows.length) return <EmptyState icon={<ActivityIcon />} title="Nothing here" description="No recorded event matches." />
         return (
           <div className="space-y-3">
-            <div className="overflow-hidden rounded-xl border">
+            <div className="overflow-hidden rounded-lg border">
               <Table>
                 <TableHeader>
                   <TableRow>

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFile, readdir} from 'node:fs/promises';
 import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
 import {credential, pages, password, startDashboard, type PageName} from './fixtures/dashboard.js';
 
 const web = new URL('../web/src/', import.meta.url);
@@ -398,6 +399,101 @@ test('owner uses skills, audit, backups, settings, security and logout through t
     assert.deepEqual(app.problems, []);
   } finally { await app.stop(); }
 });
+
+test('owner adds a command server, and controls are large enough to touch and easy to read', {timeout: 120_000}, async () => {
+  const app = await startDashboard([]);
+  const {page, hub, row, count, view, menu} = app;
+  const dialog = page.getByRole('dialog');
+  const button = (name: string) => dialog.getByRole('button', {name, exact: true});
+  const closed = () => dialog.waitFor({state: 'hidden'});
+  const script = fileURLToPath(new URL('./fixtures/stdio-server.mjs', import.meta.url));
+  const launch = () => { const {id, launch} = row('SELECT id,launch FROM upstream'); return JSON.parse(hub.open(launch, `launch:${id}`)); };
+  try {
+    await app.claim();
+    await view('servers');
+    await page.getByRole('button', {name: 'Add server'}).first().click();
+    await dialog.getByLabel('Name', {exact: true}).fill('Local');
+    await dialog.getByLabel('How the gateway reaches it').selectOption('stdio');
+    assert.equal(await dialog.getByLabel('MCP URL').count(), 0);
+    await dialog.getByLabel('Command', {exact: true}).fill(process.execPath);
+    await dialog.getByLabel('Arguments').fill(`${script}\n--label=a, b`);
+    await dialog.getByLabel('Environment variables').fill('API_TOKEN');
+    await dialog.getByLabel('Owner password').fill('Wrong-password-123!');
+    await button('Add server').click();
+    await dialog.getByText('Write the environment variable API_TOKEN as API_TOKEN=value.').waitFor();
+    await dialog.getByLabel('Environment variables').fill('API_TOKEN=stdio=canary\nMODE=x');
+    await button('Add server').click();
+    await dialog.getByRole('alert').filter({hasText: 'password'}).waitFor();
+    assert.equal(count('SELECT count(*) FROM upstream'), 0);
+    await dialog.getByLabel('Owner password').fill(password);
+    await button('Add server').click();
+    await closed();
+    await page.getByText('Local added with 3 tools.').waitFor();
+    assert.deepEqual(launch(), {command: process.execPath, args: [script, '--label=a, b'], env: {API_TOKEN: 'stdio=canary', MODE: 'x'}});
+    assert(!(await page.content()).includes('stdio=canary'));
+
+    await menu('Local', 'Edit');
+    assert.equal(await dialog.getByLabel('Owner password').count(), 0, 'Other changes need no password');
+    await dialog.getByLabel('Timeout (milliseconds)').fill('20000');
+    await button('Save changes').click();
+    await closed();
+    assert.deepEqual(hub.db.prepare('SELECT status,timeout_ms FROM upstream').get(), {status: 'active', timeout_ms: 20000});
+    await menu('Local', 'Edit');
+    await dialog.getByLabel('Environment variables').fill('API_TOKEN\nMODE=y');
+    await dialog.getByLabel('Owner password').fill(password);
+    await button('Save changes').click();
+    await closed();
+    assert.deepEqual(launch().env, {API_TOKEN: 'stdio=canary', MODE: 'y'});
+    assert.equal(row('SELECT status FROM upstream').status, 'registered', 'A changed command must be trusted again');
+
+    // Text contrast in both themes, measured on the colors that the browser paints.
+    for (const theme of ['light', 'dark'] as const) {
+      await app.theme(theme);
+      for (const name of ['overview', 'servers', 'tools', 'clients', 'audit', 'backups', 'security', 'settings'] as const) {
+        await view(name);
+        assert.deepEqual(await page.evaluate(lowContrast), [], `${name} in ${theme}`);
+      }
+    }
+
+    const touch = await page.context().browser()!.newContext({viewport: {width: 390, height: 844}, hasTouch: true, isMobile: true, storageState: await page.context().storageState()});
+    try {
+      const phone = await touch.newPage();
+      for (const name of ['overview', 'servers', 'tools', 'security'] as const) {
+        await phone.goto(`${app.config.origin}/#${name}`);
+        await phone.getByRole('heading', {name: pages[name], exact: true, level: 1}).waitFor();
+        await phone.getByRole('status', {name: 'Loading'}).waitFor({state: 'detached'});
+        const small = await phone.evaluate(() => [...document.querySelectorAll<HTMLElement>('button:not([role=checkbox]),select,input:not([type=hidden])')].filter(item => item.offsetParent && item.getBoundingClientRect().height < 44 && !item.closest('[data-slot=input-group]')).map(item => item.outerHTML.slice(0, 120)));
+        assert.deepEqual(small, [], name);
+        assert(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${name} must not scroll sideways`);
+      }
+    } finally { await touch.close(); }
+    assert.deepEqual(app.errors, []);
+    assert.deepEqual(app.problems, []);
+  } finally { await app.stop(); }
+});
+
+/** Runs in the page: visible text below the WCAG AA ratio, with disabled controls left out. */
+function lowContrast(): string[] {
+  const context = Object.assign(document.createElement('canvas'), {width: 1, height: 1}).getContext('2d', {willReadFrequently: true})!;
+  const found = new Set<string>();
+  for (const item of document.querySelectorAll<HTMLElement>('body *')) {
+    if (![...item.childNodes].some(node => node.nodeType === 3 && node.textContent!.trim()) || !item.offsetParent || item.closest(':disabled,.sr-only,svg')) continue;
+    const behind: string[] = [];
+    for (let node: HTMLElement | null = item; node; node = node.parentElement) behind.unshift(getComputedStyle(node).backgroundColor);
+    const style = getComputedStyle(item), size = parseFloat(style.fontSize), large = size >= 24 || (size >= 18.66 && Number(style.fontWeight) >= 700);
+    // Inline, because named helpers do not survive the trip into the page.
+    const [low, high] = [behind, [...behind, style.color]].map(colors => {
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, 1, 1);
+      for (const color of colors) { context.fillStyle = color; context.fillRect(0, 0, 1, 1); }
+      const [r, g, b] = [...context.getImageData(0, 0, 1, 1).data].map(value => value <= 10 ? value / 255 / 12.92 : ((value / 255 + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    }).sort((a, b) => a - b);
+    const ratio = (high! + 0.05) / (low! + 0.05);
+    if (ratio < (large ? 3 : 4.5)) found.add(`${ratio.toFixed(2)} ${item.textContent!.trim().slice(0, 40)}`);
+  }
+  return [...found];
+}
 
 test('untrusted metadata stays text, failures can be retried, and every page fits both themes', {timeout: 120_000}, async () => {
   const app = await startDashboard([]);

@@ -32,7 +32,7 @@ export function ToolsPage() {
 
   return (
     <>
-      <PageHeader title="Tools" description="Check what each tool does, and correct how it is classified if a server describes it wrong.">
+      <PageHeader description="Check what each tool does, and correct how it is classified if a server describes it wrong.">
         <ReloadButton query={query} />
       </PageHeader>
       <Load query={query}>
@@ -82,7 +82,7 @@ export function ToolsPage() {
                 </p>
               </div>
               {matching.length ? (
-                <div className="overflow-hidden rounded-xl border">
+                <div className="overflow-hidden rounded-lg border">
                   <Table>
                     <TableHeader>
                       <TableRow>

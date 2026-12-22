@@ -2,8 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState, type ComponentType } from 
 import {
   ActivityIcon,
   ArchiveIcon,
-  BotIcon,
-  CableIcon,
+  BookOpenIcon,
   CircleStopIcon,
   HomeIcon,
   KeyRoundIcon,
@@ -13,7 +12,7 @@ import {
   ServerIcon,
   SettingsIcon,
   ShieldIcon,
-  SparklesIcon,
+  SquareTerminalIcon,
   StampIcon,
   SunIcon,
   UsersIcon,
@@ -21,14 +20,13 @@ import {
   type LucideIcon,
 } from "lucide-react"
 
+import { Brand } from "@/components/brand"
 import { attempt, useDialogs } from "@/components/dialogs"
 import { useOwner } from "@/components/owner"
 import { Button } from "@/components/ui/button"
-import { Separator } from "@/components/ui/separator"
 import {
   Sidebar,
   SidebarContent,
-  SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
   SidebarGroupLabel,
@@ -72,13 +70,13 @@ const groups: { label?: string; entries: Entry[] }[] = [
       { key: "servers", label: "MCP servers", icon: ServerIcon, page: ServersPage },
       { key: "tools", label: "Tools", icon: WrenchIcon, page: ToolsPage },
       { key: "connections", label: "Accounts", icon: KeyRoundIcon, page: ConnectionsPage },
-      { key: "skills", label: "Skills", icon: SparklesIcon, page: SkillsPage },
+      { key: "skills", label: "Skills", icon: BookOpenIcon, page: SkillsPage },
     ],
   },
   {
     label: "Access",
     entries: [
-      { key: "clients", label: "Agent clients", icon: BotIcon, page: ClientsPage },
+      { key: "clients", label: "Agent clients", icon: SquareTerminalIcon, page: ClientsPage },
       { key: "profiles", label: "Profiles", icon: UsersIcon, page: ProfilesPage },
       { key: "approvals", label: "Approvals", icon: StampIcon, page: ApprovalsPage },
     ],
@@ -89,11 +87,11 @@ const groups: { label?: string; entries: Entry[] }[] = [
       { key: "audit", label: "Audit log", icon: ActivityIcon, page: AuditPage },
       { key: "backups", label: "Backups", icon: ArchiveIcon, page: BackupsPage },
       { key: "security", label: "Security", icon: ShieldIcon, page: SecurityPage },
-      { key: "settings", label: "Settings", icon: SettingsIcon, page: SettingsPage },
     ],
   },
 ]
-const entries = groups.flatMap((group) => group.entries)
+const settings: Entry = { key: "settings", label: "Settings", icon: SettingsIcon, page: SettingsPage }
+const entries = [...groups.flatMap((group) => group.entries), settings]
 // Bookmarks from the previous dashboard.
 const renamed: Record<string, string> = { upstreams: "servers", management: "clients" }
 
@@ -123,7 +121,7 @@ export function useEmergencyStop() {
 
 export function Shell() {
   const [entry, setEntry] = useState(currentEntry)
-  const { stopped, setStopped } = useOwner()
+  const { setStopped } = useOwner()
   const main = useRef<HTMLElement>(null)
   useEffect(() => {
     const change = () => {
@@ -140,7 +138,6 @@ export function Shell() {
   useEffect(() => {
     void attempt(async () => setStopped((await v1("overview")).emergency_stop))
   }, [setStopped])
-  const stop = useEmergencyStop()
   const Page = entry.page
 
   return (
@@ -150,25 +147,8 @@ export function Shell() {
       </a>
       <Navigation active={entry.key} />
       <SidebarInset className="min-w-0">
-        <header className="sticky top-0 z-10 flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b bg-background px-4 py-1.5 lg:px-6">
-          <SidebarTrigger className="-ml-1.5" />
-          <Separator orientation="vertical" className="mr-1 data-vertical:h-4 data-vertical:self-center" />
-          <span className="min-w-0 truncate text-sm font-medium">{entry.label}</span>
-          <div className="ml-auto shrink-0">
-            {stopped ? (
-              <Button size="sm" onClick={() => stop(false)}>
-                <PlayIcon />
-                Resume gateway
-              </Button>
-            ) : (
-              <Button size="sm" variant="outline" onClick={() => stop(true)}>
-                <CircleStopIcon />
-                Stop gateway
-              </Button>
-            )}
-          </div>
-        </header>
-        <main id="main" ref={main} tabIndex={-1} className="mx-auto w-full max-w-6xl flex-1 space-y-6 p-4 outline-none lg:p-6">
+        <Header title={entry.label} />
+        <main id="main" ref={main} tabIndex={-1} className="mx-auto w-full max-w-7xl flex-1 space-y-6 p-4 outline-none lg:p-6">
           <Suspense fallback={<Skeleton className="h-64 w-full" />}>
             <Page key={entry.key} />
           </Suspense>
@@ -178,19 +158,64 @@ export function Shell() {
   )
 }
 
+function Header({ title }: { title: string }) {
+  const { stopped } = useOwner()
+  const { open, openMobile, isMobile } = useSidebar()
+  const stop = useEmergencyStop()
+  return (
+    <header className="sticky top-0 z-10 flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b bg-background px-4 py-1.5 lg:px-6">
+      <SidebarTrigger className="-ml-1.5" aria-expanded={isMobile ? openMobile : open} />
+      <h1 className="min-w-0 truncate text-base font-medium">{title}</h1>
+      <div className="ml-auto shrink-0">
+        {stopped ? (
+          <Button onClick={() => stop(false)}>
+            <PlayIcon />
+            Resume gateway
+          </Button>
+        ) : (
+          <Button variant="outline" onClick={() => stop(true)}>
+            <CircleStopIcon />
+            Stop gateway
+          </Button>
+        )}
+      </div>
+    </header>
+  )
+}
+
+function NavLink({ entry: { key, label, icon: Icon }, active }: { entry: Entry; active: string }) {
+  const { setOpenMobile } = useSidebar()
+  const current = key === active
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton
+        asChild
+        isActive={current}
+        tooltip={label}
+        // The bar, the outline and the heavier text mark the current page, also when only icons show.
+        className="relative data-active:bg-background data-active:ring-1 data-active:ring-sidebar-border data-active:before:absolute data-active:before:inset-y-1.5 data-active:before:left-0 data-active:before:w-1 data-active:before:rounded-r-sm data-active:before:bg-brand data-active:focus-visible:ring-2 data-active:focus-visible:ring-sidebar-ring"
+      >
+        <a href={`#${key}`} aria-current={current ? "page" : undefined} onClick={() => setOpenMobile(false)}>
+          <Icon />
+          <span>{label}</span>
+        </a>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  )
+}
+
 function Navigation({ active }: { active: string }) {
   const { setOpenMobile } = useSidebar()
   const { signOut } = useOwner()
   const { theme, toggleTheme } = useTheme()
   return (
     <Sidebar collapsible="icon">
-      <SidebarHeader>
+      <SidebarHeader className="h-12 justify-center border-b">
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton asChild>
+            <SidebarMenuButton asChild className="group-data-[collapsible=icon]:p-1.5!">
               <a href="#overview" onClick={() => setOpenMobile(false)}>
-                <CableIcon />
-                <span className="font-semibold">WhereMyMCP</span>
+                <Brand />
               </a>
             </SidebarMenuButton>
           </SidebarMenuItem>
@@ -202,47 +227,41 @@ function Navigation({ active }: { active: string }) {
             <SidebarGroup key={index}>
               {group.label && <SidebarGroupLabel>{group.label}</SidebarGroupLabel>}
               <SidebarGroupContent>
-                <SidebarMenu>
-                  {group.entries.map(({ key, label, icon: Icon }) => (
-                    <SidebarMenuItem key={key}>
-                      <SidebarMenuButton asChild isActive={key === active} tooltip={label}>
-                        <a href={`#${key}`} aria-current={key === active ? "page" : undefined} onClick={() => setOpenMobile(false)}>
-                          <Icon />
-                          <span>{label}</span>
-                        </a>
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
+                <SidebarMenu className="gap-1">
+                  {group.entries.map((entry) => (
+                    <NavLink key={entry.key} entry={entry} active={active} />
                   ))}
                 </SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>
           ))}
+          <SidebarGroup className="mt-auto">
+            <SidebarMenu className="gap-1">
+              <NavLink entry={settings} active={active} />
+              <SidebarMenuItem>
+                <SidebarMenuButton onClick={toggleTheme} tooltip="Change theme">
+                  {theme === "dark" ? <SunIcon /> : <MoonIcon />}
+                  <span>{theme === "dark" ? "Light theme" : "Dark theme"}</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  tooltip="Log out"
+                  onClick={() =>
+                    attempt(async () => {
+                      await api("/auth/logout", "POST")
+                      signOut()
+                    })
+                  }
+                >
+                  <LogOutIcon />
+                  <span>Log out</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            </SidebarMenu>
+          </SidebarGroup>
         </nav>
       </SidebarContent>
-      <SidebarFooter>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton onClick={toggleTheme} tooltip="Change theme">
-              {theme === "dark" ? <SunIcon /> : <MoonIcon />}
-              <span>{theme === "dark" ? "Light theme" : "Dark theme"}</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              tooltip="Log out"
-              onClick={() =>
-                attempt(async () => {
-                  await api("/auth/logout", "POST")
-                  signOut()
-                })
-              }
-            >
-              <LogOutIcon />
-              <span>Log out</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-      </SidebarFooter>
     </Sidebar>
   )
 }

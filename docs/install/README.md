@@ -82,6 +82,6 @@ Without ingress, use `kubectl port-forward service/wheremymcp 8080:8080` for the
 3. Build or load the reviewed candidate, run checks, then recreate one app process. Confirm readiness, owner login, approved MCP call and revoked-client denial.
 4. If rollback is needed, stop the candidate and restore the pre-upgrade backup into a fresh data directory with the matching old key and application version. Change the volume mapping only after the restore drill passes.
 
-Downgrades over a newer database are unsupported. Current schema version is 5. Startup applies ordered migrations transactionally and stores a mode-0600 pre-migration SQLite copy beside the database before changing an existing database. Restore accepts supported older backup schemas; startup migrates them. Health alone does not prove auth, upstream connectivity or data continuity.
+Downgrades over a newer database are unsupported. Current schema version is 6. Startup applies ordered migrations transactionally and stores a mode-0600 pre-migration SQLite copy beside the database before changing an existing database. Restore accepts supported older backup schemas; startup migrates them. Health alone does not prove auth, upstream connectivity or data continuity.
 
 For air-gapped operation, preload an image built for the target architecture and copy dependencies/build artifacts through your approved process. OAuth and remote upstreams need reachable providers; no offline provider capability is implied.

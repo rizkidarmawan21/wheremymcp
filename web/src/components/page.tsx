@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react"
-import { CheckIcon, CopyIcon, RefreshCwIcon, TriangleAlertIcon } from "lucide-react"
+import { CheckIcon, CircleCheckIcon, CircleMinusIcon, CircleXIcon, CopyIcon, RefreshCwIcon, TriangleAlertIcon } from "lucide-react"
 import { cn } from "cn"
 
 import { attempt } from "@/components/dialogs"
@@ -11,13 +11,11 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import type { Query } from "@/lib/api"
 
-export function PageHeader({ title, description, children }: { title: string; description: string; children?: ReactNode }) {
+/** Says what a page is for and holds its actions. The page title is in the header of the shell. */
+export function PageHeader({ description, children }: { description: string; children?: ReactNode }) {
   return (
-    <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
-      <div className="max-w-prose space-y-1">
-        <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
-        <p className="text-sm text-muted-foreground">{description}</p>
-      </div>
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+      <p className="max-w-prose flex-1 basis-60 text-sm text-muted-foreground">{description}</p>
       {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
     </div>
   )
@@ -88,16 +86,16 @@ export function ActionButton({ action, success, children, ...props }: Omit<React
 }
 
 const tones = {
-  good: "border-success/30 text-success",
-  warn: "border-warning/40 text-warning",
-  bad: "border-destructive/30 text-destructive",
-  neutral: "text-muted-foreground",
+  good: <CircleCheckIcon className="fill-success stroke-background" />,
+  warn: <TriangleAlertIcon className="text-warning" />,
+  bad: <CircleXIcon className="fill-destructive stroke-background" />,
+  neutral: <CircleMinusIcon />,
 }
 export type Tone = keyof typeof tones
 export function Status({ tone, children }: { tone: Tone; children: ReactNode }) {
   return (
-    <Badge variant="outline" className={tones[tone]}>
-      <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
+    <Badge variant="outline" className="h-5.5 pl-1.5 [&>svg]:size-3.5!">
+      {tones[tone]}
       {children}
     </Badge>
   )

@@ -1,4 +1,4 @@
-import { PlusIcon, SparklesIcon } from "lucide-react"
+import { PlusIcon, BookOpenIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useDialogs } from "@/components/dialogs"
@@ -75,7 +75,7 @@ export function SkillsPage() {
     })
   return (
     <>
-      <PageHeader title="Skills" description="Keep reviewed copies of your skill files here. The command line installs approved ones into an agent's folder.">
+      <PageHeader description="Keep reviewed copies of your skill files here. The command line installs approved ones into an agent's folder.">
         <ReloadButton query={query} />
         <Button onClick={add}>
           <PlusIcon />
@@ -85,7 +85,7 @@ export function SkillsPage() {
       <Load query={query}>
         {(skills) =>
           skills.length ? (
-            <ul className="divide-y rounded-xl border">
+            <ul className="divide-y rounded-lg border">
               {skills.map((skill) => (
                 <li key={skill.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
                   <div className="min-w-0 flex-1 basis-48">
@@ -152,8 +152,8 @@ export function SkillsPage() {
               ))}
             </ul>
           ) : (
-            <EmptyState icon={<SparklesIcon />} title="No skills yet" description="Import a skill's files to review and approve them.">
-              <Button onClick={add}>Import skill</Button>
+            <EmptyState icon={<BookOpenIcon />} title="No skills yet" description="Import a skill's files to review and approve them.">
+              <Button variant="outline" onClick={add}>Import skill</Button>
             </EmptyState>
           )
         }

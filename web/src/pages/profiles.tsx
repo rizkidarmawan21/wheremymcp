@@ -42,7 +42,7 @@ export function ProfilesPage() {
 
   return (
     <>
-      <PageHeader title="Profiles" description="A profile is a set of tools. Every client that uses it can call those tools and nothing else.">
+      <PageHeader description="A profile is a set of tools. Every client that uses it can call those tools and nothing else.">
         <ReloadButton query={query} />
         <Button onClick={create}>
           <PlusIcon />

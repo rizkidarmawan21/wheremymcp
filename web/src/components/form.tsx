@@ -15,7 +15,8 @@ import { Textarea } from "@/components/ui/textarea"
 export interface FieldSpec {
   name: string
   label: string
-  type?: "text" | "url" | "password" | "number" | "json" | "list" | "select" | "checkbox" | "switch" | "datetime-local"
+  /** `list` splits on commas and lines; `lines` keeps each line exactly as typed. */
+  type?: "text" | "url" | "password" | "number" | "json" | "list" | "lines" | "select" | "checkbox" | "switch" | "datetime-local"
   hint?: ReactNode
   value?: unknown
   required?: boolean
@@ -35,7 +36,7 @@ export interface FieldSpec {
 const initial = (field: FieldSpec): unknown => {
   if (field.type === "checkbox" || field.type === "switch") return !!field.value
   if (field.type === "json") return field.value === undefined ? "" : JSON.stringify(field.value, null, 2)
-  if (field.type === "list") return ((field.value as string[]) ?? []).join("\n")
+  if (field.type === "list" || field.type === "lines") return ((field.value as string[]) ?? []).join("\n")
   return field.value === undefined || field.value === null ? (field.type === "select" ? (field.options?.[0]?.value ?? "") : "") : String(field.value)
 }
 
@@ -43,6 +44,7 @@ function read(field: FieldSpec, value: unknown): unknown {
   if (field.type === "checkbox" || field.type === "switch") return value
   const text = String(value)
   if (field.type === "list") return text.split(/[\n,]/).map((item) => item.trim()).filter(Boolean)
+  if (field.type === "lines") return text.split("\n").filter((line) => line.trim())
   if (!text.trim()) return undefined
   if (field.type === "number") return Number(text)
   if (field.type === "json") {
@@ -162,8 +164,8 @@ export function Form({
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
-              ) : field.type === "json" || field.type === "list" ? (
-                <Textarea {...text} spellCheck={false} rows={field.type === "json" ? 5 : 2} className="max-h-72 font-mono" />
+              ) : field.type === "json" || field.type === "list" || field.type === "lines" ? (
+                <Textarea {...text} spellCheck={false} autoCapitalize="off" autoComplete="off" rows={field.type === "json" ? 5 : 2} className="max-h-72 font-mono" />
               ) : field.type === "password" ? (
                 <PasswordInput
                   {...text}

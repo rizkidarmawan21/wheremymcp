@@ -62,8 +62,8 @@ export function SecurityPage() {
 
   return (
     <>
-      <PageHeader title="Security" description="Protect the owner account of this instance." />
-      <ul className="divide-y rounded-xl border">
+      <PageHeader description="Protect the owner account of this instance." />
+      <ul className="divide-y rounded-lg border">
         <Row title="Two-step login" status={mfa ? <Status tone="good">On</Status> : <Status tone="warn">Off</Status>} description="Ask for a code from your authenticator app at login. Required before this instance can be public.">
           {mfa ? (
             <Button

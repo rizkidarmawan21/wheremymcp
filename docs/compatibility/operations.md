@@ -13,7 +13,7 @@
 | Helm | One replica, retained PVC, Secret, probes, restricted security context, NetworkPolicy, optional TLS ingress | Helm lint/template configured in CI; local Helm and live cluster validation unverified |
 | Generic skill folder | File-map import → reviewed digest → absolute-root preview → explicit apply | Traversal, symlink, stale-preview and backup tests |
 | Codex / Claude / Cursor skill discovery | No automatic client-directory adapter | Operator selects an existing absolute skill directory and checks that client's documented layout/version |
-| Hooks / package install / stdio | Not executed | Files are copied as text only; no shell execution, dependencies or permission inheritance |
+| Hooks / package install | Not executed | Files are copied as text only; no shell execution, dependencies or permission inheritance |
 | Release | Checksums, SBOM, Sigstore/provenance workflow source | MIT source license; no existing signed image/release claimed; `private: true` blocks artifact publication |
 | OAuth providers | Connection data backed up and rotated | Actual provider consent/refresh/revoke and vendor policy need live tests |
 

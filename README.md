@@ -2,11 +2,11 @@
 
 A self-hosted MCP gateway for your tools, accounts and agent clients.
 
-Connect remote MCP servers, approve trusted servers in bulk, and choose what each agent can use. WhereMyMCP keeps provider credentials on your instance and issues separate, revocable tokens for your clients. One owner manages access through the dashboard.
+Connect remote MCP servers and servers that run as a local command, approve trusted servers in bulk, and choose what each agent can use. WhereMyMCP keeps provider credentials on your instance and issues separate, revocable tokens for your clients. One owner manages access through the dashboard.
 
 Development release. Review the [current limitations](#current-limitations) before deployment.
 
-![WhereMyMCP dashboard showing gateway policy, registry inventory and recent activity](assets/dashboard-preview.png)
+![WhereMyMCP overview with tool calls per day, enabled tools, active clients and the list of servers](assets/dashboard-preview.png)
 
 *Dashboard preview from an isolated test instance.*
 
@@ -16,12 +16,12 @@ Development release. Review the [current limitations](#current-limitations) befo
 
 | Capability | What you control |
 | --- | --- |
-| MCP gateway | Register remote Streamable HTTP servers and discover their tools through one `/mcp` endpoint. |
+| MCP gateway | Register Streamable HTTP servers and stdio commands, and discover their tools through one `/mcp` endpoint. |
 | Tool approval | Enable the current tools of selected trusted servers in bulk, or review them one by one. Metadata changes quarantine affected tools until explicitly approved again. |
 | Profiles and clients | Select whole MCP servers or all available tools for a profile. Exact tools and account bindings stay enforced. Issue, rotate, expire or revoke client tokens. |
 | Multiple accounts | Keep account connections under distinct aliases and stable IDs, with encrypted provider credentials. |
 | Write policy | Let write tools of a trusted server run directly, or require approval for each call. Delete tools always need approval. |
-| One-use approvals | Authorize one call for one client, one tool and one exact argument object. |
+| Approvals | Authorize one call for one client, one tool and one exact argument object. |
 | Management MCP | Optionally enable Read/Write/Delete administration on a client token. The same `/mcp` connection serves provider and management tools. |
 | Owner dashboard | Manage connections, servers, grants, clients, skills, MFA, audit events and backups. |
 | Backup and portability | Create and download encrypted backups, restore offline, and preview credential-free configuration imports. |
@@ -147,8 +147,9 @@ Existing installations created under the former UnifyMCP name must retain their 
 ## Current limitations
 
 - Single owner and single replica. There is no multi-tenant or hosted control plane.
-- MCP tools use Streamable HTTP. Resources, prompts, legacy HTTP+SSE transport and resumable sessions are not implemented.
-- Local stdio execution and shell hooks are disabled. Imported skill content is not executed.
+- Agents connect through Streamable HTTP. Resources, prompts, legacy HTTP+SSE transport and resumable sessions are not implemented.
+- Stdio servers run with the rights of the gateway process, without a sandbox. The container image includes Node.js only, so commands such as `uvx` need a source install or your own image. See [stdio servers](docs/integrations.md#stdio-servers).
+- Shell hooks are disabled. Imported skill content is not executed.
 - Skill publisher trust metadata and client-specific installation adapters are not implemented. Sync uses CLI preview and apply steps.
 - The dashboard lists backups but does not track successful restore drills.
 - Native client applications, live OAuth consent, physical mobile devices, screen readers and Kubernetes runtime need separate verification.

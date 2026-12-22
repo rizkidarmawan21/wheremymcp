@@ -2,7 +2,7 @@
 
 WhereMyMCP is licensed under the [MIT License](LICENSE). Contributions are accepted under the same license. Package metadata retains `private: true` to prevent accidental npm publication; official package and image releases remain separate maintainer actions.
 
-Use Node.js 22+, `npm ci`, and the existing TypeScript/Fastify/SQLite architecture. The dashboard in `web/` uses React and shadcn/ui; its build output in `public/` is not committed. Keep changes proportional, preserve one-owner policy and deny-by-default authorization, and avoid unrelated refactors. New external dependencies need a concrete reason. Do not add arbitrary command execution, telemetry or hidden provider access.
+Use Node.js 22+, `npm ci`, and the existing TypeScript/Fastify/SQLite architecture. The dashboard in `web/` uses React and shadcn/ui; its build output in `public/` is not committed. Keep changes proportional, preserve one-owner policy and deny-by-default authorization, and avoid unrelated refactors. New external dependencies need a concrete reason. Owner-registered stdio servers are the only commands the gateway may run; do not add other command execution, telemetry or hidden provider access.
 
 For behavior changes, add a regression/acceptance test, observe the failure, implement the smallest change, then run:
 

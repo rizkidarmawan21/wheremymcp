@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { BotIcon, MoreHorizontalIcon, PlusIcon } from "lucide-react"
+import { SquareTerminalIcon, MoreHorizontalIcon, PlusIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useDialogs } from "@/components/dialogs"
@@ -153,7 +153,7 @@ export function ClientsPage() {
 
   return (
     <>
-      <PageHeader title="Agent clients" description="Each agent connects with its own token and gets the tools of its profile.">
+      <PageHeader description="Each agent connects with its own token and gets the tools of its profile.">
         <ReloadButton query={query} />
         <Button disabled={!query.data} onClick={() => add(query.data!.profiles)}>
           <PlusIcon />
@@ -164,7 +164,7 @@ export function ClientsPage() {
         {({ clients, profiles, legacy }) => (
           <>
             {clients.length ? (
-              <div className="overflow-hidden rounded-xl border">
+              <div className="overflow-hidden rounded-lg border">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -256,8 +256,8 @@ export function ClientsPage() {
                 </Table>
               </div>
             ) : (
-              <EmptyState icon={<BotIcon />} title="No agents connected" description="Create a token, then paste the generated configuration into Claude Code, Codex, OpenCode or another agent.">
-                <Button onClick={() => add(profiles)}>Connect an agent</Button>
+              <EmptyState icon={<SquareTerminalIcon />} title="No agents connected" description="Create a token, then paste the generated configuration into Claude Code, Codex, OpenCode or another agent.">
+                <Button variant="outline" onClick={() => add(profiles)}>Connect an agent</Button>
               </EmptyState>
             )}
             {legacy.length > 0 && <Legacy managers={legacy} reload={query.reload} />}
@@ -277,7 +277,7 @@ function Legacy({ managers, reload }: { managers: LegacyManager[]; reload: () =>
         <h2 className="font-semibold">Older management tokens</h2>
         <p className="text-sm text-muted-foreground">These still use the separate /mcp/manage address. Give an agent client management access instead, then revoke them.</p>
       </div>
-      <ul className="divide-y rounded-xl border">
+      <ul className="divide-y rounded-lg border">
         {managers.map((manager) => (
           <li key={manager.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
             <div className="min-w-0 flex-1">
