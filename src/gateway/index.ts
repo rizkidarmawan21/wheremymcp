@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,preHandlerHookHandler} from 'fastify';
 import {Server,createMcpHandler,ProtocolError,type Tool,type CallToolResult} from '@modelcontextprotocol/server';
 import {Client,StreamableHTTPClientTransport,ProtocolError as UpstreamProtocolError,SdkError,SdkErrorCode} from '@modelcontextprotocol/client';
-import {Ajv} from 'ajv';
+import {Ajv,type ValidateFunction} from 'ajv';
 import {Ajv2020} from 'ajv/dist/2020.js';
 import safeRegex from 'safe-regex2';
 import {z} from 'zod';
@@ -21,6 +21,13 @@ type ClientRow={id:string;profile_id:string;status:string;expires_at:number|null
 const ajv=new Ajv({allErrors:false,strict:false,validateFormats:false,ownProperties:true,addUsedSchema:false});
 const ajv2020=new Ajv2020({allErrors:false,strict:false,validateFormats:false,ownProperties:true,addUsedSchema:false});
 function schemaValidator(schema:Record<string,unknown>){return typeof schema.$schema==='string'&&/^https:\/\/json-schema\.org\/draft\/2020-12\/schema#?$/.test(schema.$schema)?ajv2020:ajv;}
+// Ajv keeps every schema object it compiles, so compiling a fresh parse per call would grow memory without bound.
+// Validators are reused by schema text instead, with a small bound.
+const compiledSchemas=new Map<string,ValidateFunction>();
+export function compileSchema(schema:Record<string,unknown>):ValidateFunction{
+ const key=JSON.stringify(schema),cached=compiledSchemas.get(key);if(cached)return cached;
+ const validate=schemaValidator(schema).compile(schema);if(compiledSchemas.size>=256)compiledSchemas.clear();compiledSchemas.set(key,validate);return validate;
+}
 const maxTools=256;
 function safeSchema(schema:unknown):void {
  let nodes=0;
@@ -163,7 +170,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
    const validated=tools.map(tool=>{
     bounded(tool);if(!/^[a-zA-Z0-9_.:-]{1,128}$/.test(tool.name)||seen.has(tool.name))fail('invalid_tool');seen.add(tool.name);
     if(tool.description&&tool.description.length>12000)fail('invalid_tool');
-    safeSchema(tool.inputSchema);const validator=schemaValidator(tool.inputSchema);if(!validator.validateSchema(tool.inputSchema))fail('invalid_schema');validator.compile(tool.inputSchema);
+    safeSchema(tool.inputSchema);const validator=schemaValidator(tool.inputSchema);if(!validator.validateSchema(tool.inputSchema))fail('invalid_schema');compileSchema(tool.inputSchema);
     const metadata={description:tool.description??'',input_schema:tool.inputSchema,annotations:tool.annotations??{}};
     return {tool,metadata,fingerprint:argumentHash({...tool,server:version})};
    });
@@ -286,7 +293,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   const deadline=new AbortController(),revoked=new AbortController();
   try{
    const c=hub.requireClient(req);principal=c.id;const row=hub.db.prepare('SELECT * FROM tool WHERE gateway_name=?').get(name) as ToolRow|undefined;if(!row)throw new CallError('tool_unavailable');tool=row;resource=row.id;
-   bounded(args);const server=authorization(c,row);const schema=JSON.parse(row.input_schema),validate=schemaValidator(schema).compile(schema);
+   bounded(args);const server=authorization(c,row);const schema=JSON.parse(row.input_schema),validate=compileSchema(schema);
    if(!validate(args)){const detail=(validate.errors??[]).slice(0,3).map(error=>`${error.instancePath||'/'} ${error.message}`).join('; ').slice(0,300);throw new CallError('invalid_arguments',`${callMessages.invalid_arguments} ${detail}`.trim());}
    if(needsApproval(row.risk,server)&&typeof approval!=='string')throw new CallError('approval_required');
    release=beginCall(server);u=server;

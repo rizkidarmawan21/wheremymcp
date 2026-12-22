@@ -6,8 +6,17 @@ import Database from 'better-sqlite3';
 import {Server,createMcpHandler,ProtocolError} from '@modelcontextprotocol/server';
 import {toNodeHandler} from '@modelcontextprotocol/node';
 import {Client,StreamableHTTPClientTransport} from '@modelcontextprotocol/client';
-import {registerGateway,classifyRisk} from '../src/gateway/index.js';
+import {registerGateway,classifyRisk,compileSchema} from '../src/gateway/index.js';
 import {gatewayToolName} from '../src/names.js';
+
+test('a tool schema compiles to one reused validator, so repeated calls do not grow Ajv memory',()=>{
+  const parse=(text:string)=>JSON.parse(text) as Record<string,unknown>;
+  const text='{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}';
+  const validate=compileSchema(parse(text));
+  assert.equal(compileSchema(parse(text)),validate,'an equal schema from a new parse must reuse the validator');
+  assert.notEqual(compileSchema(parse('{"type":"object","properties":{"other":{"type":"number"}}}')),validate);
+  assert.equal(validate({text:'x'}),true);assert.equal(validate({}),false);
+});
 
 async function fixture(t:any) {
  const db=new Database(':memory:');
