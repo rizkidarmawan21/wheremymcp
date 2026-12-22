@@ -100,11 +100,62 @@ test('MFA setup hands the owner a QR code next to the secret',async()=>{
     assert.equal(claim.statusCode,201);
     const login=await app.inject({method:'POST',url:'/auth/session',headers:{host:'127.0.0.1:8080'},payload:{password:'Correct-horse.battery/staple-2026'}});assert.equal(login.statusCode,200);
     const cookie=String(login.headers['set-cookie']).split(';')[0]!;const csrf=login.json().csrf_token;
-    const setup=await app.inject({method:'POST',url:'/auth/mfa/setup',headers:{cookie,host:'127.0.0.1:8080','x-csrf-token':csrf}});
+    const setup=await app.inject({method:'POST',url:'/auth/mfa/setup',headers:{cookie,host:'127.0.0.1:8080','x-csrf-token':csrf},payload:{password:'Correct-horse.battery/staple-2026'}});
     assert.equal(setup.statusCode,200);
     const body=setup.json() as any;
     assert.equal(typeof body.secret,'string');assert.equal(typeof body.uri,'string');
     assert.match(body.qr_svg,/^<svg/,'QR SVG must be returned for authenticator scanning');
+  }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('two-step login enrollment needs the owner password and a valid code',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'hub-mfa-enroll-'));const key=randomBytes(32);
+  const config=loadConfig({HUB_DATA_DIR:dir});writeFileSync(config.bootstrapTokenFile,'setup-test-token',{mode:0o600});writeFileSync(config.masterKeyFile,key,{mode:0o600});
+  const hub=new Hub(':memory:',key,config);const app=await createApp(hub);
+  const {TOTP,Secret}=await import('otpauth');
+  const password='Correct-horse.battery/staple-2026';
+  const post=(url:string,payload:any,headers:any={})=>app.inject({method:'POST',url,payload,headers:{host:'127.0.0.1:8080',...headers}});
+  const mfaEnabled=()=>(hub.db.prepare('SELECT mfa_enabled FROM owner WHERE id=1').get() as any).mfa_enabled;
+  try{
+    assert.equal((await post('/setup/claim',{setup_token:'setup-test-token',password})).statusCode,201);
+    const login=await post('/auth/session',{password});assert.equal(login.statusCode,200);
+    const cookie=String(login.headers['set-cookie']).split(';')[0]!;const csrf=login.json().csrf_token;
+    const authed=(url:string,payload:any)=>post(url,payload,{cookie,'x-csrf-token':csrf});
+    assert.notEqual((await authed('/auth/mfa/setup',{})).statusCode,200,'a session alone must not start enrollment');
+    assert.equal((await authed('/auth/mfa/setup',{password:'Wrong-horse.battery/staple-2026'})).statusCode,401);
+    const setup=await authed('/auth/mfa/setup',{password});assert.equal(setup.statusCode,200);
+    const totp=new TOTP({issuer:'WhereMyMCP',label:'Owner',algorithm:'SHA1',digits:6,period:30,secret:Secret.fromBase32(setup.json().secret)});
+    const code=totp.generate();const wrongCode=code==='000000'?'111111':'000000';
+    assert.notEqual((await authed('/auth/mfa/enable',{totp:code})).statusCode,200,'enabling without the password must fail');
+    assert.equal((await authed('/auth/mfa/enable',{password:'Wrong-horse.battery/staple-2026',totp:code})).statusCode,401);
+    assert.equal((await authed('/auth/mfa/enable',{password,totp:wrongCode})).statusCode,401,'a wrong code must not turn MFA on');
+    assert.equal(mfaEnabled(),0);
+    assert.equal((await authed('/auth/mfa/enable',{password,totp:code})).statusCode,200);
+    assert.equal(mfaEnabled(),1);
+  }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('turning two-step login off removes the recovery codes issued before it',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'hub-mfa-recovery-'));const key=randomBytes(32);
+  const config=loadConfig({HUB_DATA_DIR:dir});writeFileSync(config.bootstrapTokenFile,'setup-test-token',{mode:0o600});writeFileSync(config.masterKeyFile,key,{mode:0o600});
+  const hub=new Hub(':memory:',key,config);const app=await createApp(hub);
+  const {TOTP,Secret}=await import('otpauth');
+  const password='Correct-horse.battery/staple-2026';const secret32='JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+  const totp=new TOTP({issuer:'WhereMyMCP',label:'Owner',algorithm:'SHA1',digits:6,period:30,secret:Secret.fromBase32(secret32)});
+  const post=(url:string,payload:any,headers:any={})=>app.inject({method:'POST',url,payload,headers:{host:'127.0.0.1:8080',...headers}});
+  try{
+    const claim=await post('/setup/claim',{setup_token:'setup-test-token',password});
+    const codes=(claim.json() as any).recovery_codes as string[];
+    hub.db.prepare('UPDATE owner SET mfa_enabled=1, totp_secret=? WHERE id=1').run(hub.seal(secret32,'owner:totp'));
+    const login=await post('/auth/session',{password,totp:totp.generate()});assert.equal(login.statusCode,200);
+    const cookie=String(login.headers['set-cookie']).split(';')[0]!;const csrf=login.json().csrf_token;
+    const disabled=await post('/auth/mfa/disable',{password,totp:totp.generate({timestamp:Date.now()+30_000})},{cookie,'x-csrf-token':csrf});
+    assert.equal(disabled.statusCode,200);
+    assert.equal(disabled.json().recovery_codes_invalidated,true);
+    assert.equal((hub.db.prepare('SELECT COUNT(*) AS n FROM recovery_code').get() as any).n,0);
+    hub.db.prepare('UPDATE owner SET mfa_enabled=1, totp_secret=? WHERE id=1').run(hub.seal(secret32,'owner:totp'));
+    const reused=await post('/auth/session',{password,recovery_code:codes[1]!});
+    assert.equal(reused.statusCode,401,'a recovery code issued before MFA was turned off must not log in');
   }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
 });
 

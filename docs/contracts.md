@@ -41,7 +41,7 @@ Database tables are defined in `src/core.ts`. All opaque IDs are UUID strings un
 - `POST /setup/claim` body `{setup_token,password}`; returns `{recovery_codes}`. No session auto-login.
 - `POST /auth/session` body `{password,totp?,recovery_code?}`; returns `{csrf_token,mfa_required?}` and session cookie on success.
 - `GET /auth/session` returns `{authenticated,csrf_token?,mfa_enabled}`. CSRF token is encrypted in its session row.
-- `POST /auth/logout`, `POST /auth/mfa/setup` returns `{secret,uri,qr_svg}`, `POST /auth/mfa/enable` body `{totp}`, `POST /auth/mfa/disable` body `{password,totp}`.
+- `POST /auth/logout`, `POST /auth/mfa/setup` body `{password}` returns `{secret,uri,qr_svg}`, `POST /auth/mfa/enable` body `{password,totp}`, `POST /auth/mfa/disable` body `{password,totp}` returns `{ok,reauthenticate,recovery_codes_invalidated}` and deletes every recovery code.
 - `GET /api/v1/overview` returns `{counts,emergency_stop,recent_events}`.
 - `GET /api/v1/overview/activity?days=14&tz_offset=0` returns `{days:[{date,succeeded,failed}]}`: tool calls per local day, oldest first, at most 90 days. `tz_offset` follows JavaScript `Date.getTimezoneOffset()`.
 - `GET|POST /api/v1/profiles`; POST `{name,slug?}`.

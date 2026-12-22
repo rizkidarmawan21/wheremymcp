@@ -360,6 +360,8 @@ test('owner uses skills, audit, backups, settings, security and logout through t
     await app.login('Changed-browser-password-456');
     await view('security');
     await page.getByRole('button', {name: 'Set up'}).click();
+    await dialog.getByLabel('Owner password').fill('Changed-browser-password-456');
+    await button('Continue').click();
     await dialog.getByRole('img', {name: /QR code/}).waitFor();
     assert.equal(await dialog.getByRole('img', {name: /QR code/}).evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0), true);
     await dialog.getByText('Enter the key by hand').click();

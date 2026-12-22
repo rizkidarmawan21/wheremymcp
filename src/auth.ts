@@ -95,7 +95,10 @@ export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:Owne
     return {authenticated:true,csrf_token:hub.open(session.csrf_token,`csrf:${session.id}`),mfa_enabled:!!owner?.mfa_enabled};
   });
   app.post('/auth/logout',{preHandler:requireOwner},async(request,reply)=>{hub.db.prepare('DELETE FROM session WHERE id=?').run(request.ownerSession!.id);reply.clearCookie('hub_session',{path:'/'});hub.audit({action:'auth.logout',principal:'owner'});return {ok:true};});
-  app.post('/auth/mfa/setup',{preHandler:requireOwner},async()=>{
+  app.post('/auth/mfa/setup',{preHandler:requireOwner,config:limited},async(request)=>{
+    // Enrollment changes the second factor, so the owner password is required; a session alone is not enough.
+    const body=z.object({password:z.string().max(1024)}).strict().parse(request.body);
+    if(!(await hub.verifyStepUp(body.password)))throw httpError(401,'Step-up authentication failed');
     const owner=hub.db.prepare('SELECT mfa_enabled FROM owner WHERE id=1').get() as any;
     if(owner.mfa_enabled)throw httpError(409,'MFA is already enabled');
     const secret=new Secret({size:20});hub.db.prepare('UPDATE owner SET totp_secret=?,last_totp_step=NULL WHERE id=1').run(hub.seal(secret.base32,'owner:totp'));
@@ -104,8 +107,8 @@ export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:Owne
     return {secret:secret.base32,uri,qr_svg:await QRCode.toString(uri,{type:'svg',margin:1,width:240,errorCorrectionLevel:'M'})};
   });
   app.post('/auth/mfa/enable',{preHandler:requireOwner,config:limited},async(request)=>{
-    const body=z.object({totp:z.string().regex(/^\d{6}$/)}).strict().parse(request.body);
-    if(!hub.consumeTotp(body.totp))throw httpError(401,'Invalid or reused MFA code');
+    const body=z.object({password:z.string().max(1024),totp:z.string().regex(/^\d{6}$/)}).strict().parse(request.body);
+    if(!(await hub.verifyStepUp(body.password))||!hub.consumeTotp(body.totp))throw httpError(401,'Password or authenticator code is not valid');
     hub.db.prepare('UPDATE owner SET mfa_enabled=1 WHERE id=1').run();
     hub.db.prepare('DELETE FROM session WHERE id<>?').run(request.ownerSession!.id);hub.audit({action:'auth.mfa.enable',principal:'owner'});return {ok:true};
   });
@@ -113,8 +116,10 @@ export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:Owne
     if(hub.config.publicMode)throw httpError(403,'MFA cannot be disabled in public mode');
     const body=z.object({password:z.string().max(1024),totp:z.string().max(10)}).strict().parse(request.body);
     if(!(await hub.verifyStepUp(body.password,body.totp)))throw httpError(401,'Step-up authentication failed');
+    // Spent or replaced recovery codes must not survive a disable and re-enable cycle.
+    hub.db.prepare('DELETE FROM recovery_code').run();
     hub.db.prepare('UPDATE owner SET mfa_enabled=0,totp_secret=NULL,last_totp_step=NULL WHERE id=1').run();
-    clearSessions(hub);hub.audit({action:'auth.mfa.disable',principal:'owner'});return {ok:true,reauthenticate:true};
+    clearSessions(hub);hub.audit({action:'auth.mfa.disable',principal:'owner'});return {ok:true,reauthenticate:true,recovery_codes_invalidated:true};
   });
   app.post('/auth/password',{preHandler:requireOwner,config:limited},async(request)=>{
     const body=z.object({password:z.string().max(1024),new_password:passwordSchema,totp:z.string().max(10).optional()}).strict().parse(request.body);

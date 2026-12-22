@@ -1,6 +1,6 @@
 import { toast } from "sonner"
 
-import { attempt, useDialogs } from "@/components/dialogs"
+import { useDialogs } from "@/components/dialogs"
 import { Form, useOwnerFields } from "@/components/form"
 import { useOwner } from "@/components/owner"
 import { Code, Details, PageHeader, Status } from "@/components/page"
@@ -34,30 +34,40 @@ export function SecurityPage() {
   const stop = useEmergencyStop()
 
   const enable = () =>
-    attempt(async () => {
-      const setup = await api<{ secret: string; uri: string; qr_svg?: string }>("/auth/mfa/setup", "POST")
-      open({
-        title: "Set up two-step login",
-        description: "Scan this with your authenticator app, then enter the code it shows.",
-        body: (
-          <div className="space-y-4">
-            {setup.qr_svg && <img src={qrImage(setup.qr_svg)} alt="QR code for your authenticator app" className="mx-auto size-48 rounded-lg bg-white p-2" />}
-            <Details summary="Enter the key by hand" open={!setup.qr_svg}>
-              <Code value={setup.secret} copy="Copy key" />
-            </Details>
-            <Form
-              submit="Turn on"
-              fields={[{ name: "totp", label: "Authenticator code", required: true, inputMode: "numeric", autoComplete: "one-time-code" }]}
-              onSubmit={async (data) => {
-                await api("/auth/mfa/enable", "POST", data)
-                setMfa(true)
-                close()
-                toast.success("Two-step login is on.")
-              }}
-            />
-          </div>
-        ),
-      })
+    open({
+      title: "Set up two-step login",
+      description: "Confirm your owner password first.",
+      body: (
+        <Form
+          submit="Continue"
+          fields={ownerFields}
+          onSubmit={async (data) => {
+            const setup = await api<{ secret: string; uri: string; qr_svg?: string }>("/auth/mfa/setup", "POST", { password: data.password })
+            open({
+              title: "Set up two-step login",
+              description: "Scan this with your authenticator app, then enter the code it shows.",
+              body: (
+                <div className="space-y-4">
+                  {setup.qr_svg && <img src={qrImage(setup.qr_svg)} alt="QR code for your authenticator app" className="mx-auto size-48 rounded-lg bg-white p-2" />}
+                  <Details summary="Enter the key by hand" open={!setup.qr_svg}>
+                    <Code value={setup.secret} copy="Copy key" />
+                  </Details>
+                  <Form
+                    submit="Turn on"
+                    fields={[{ name: "totp", label: "Authenticator code", required: true, inputMode: "numeric", autoComplete: "one-time-code" }]}
+                    onSubmit={async (code) => {
+                      await api("/auth/mfa/enable", "POST", { password: data.password, totp: code.totp })
+                      setMfa(true)
+                      close()
+                      toast.success("Two-step login is on.")
+                    }}
+                  />
+                </div>
+              ),
+            })
+          }}
+        />
+      ),
     })
 
   return (
