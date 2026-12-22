@@ -52,14 +52,14 @@ test('delegated management cannot lower a tool risk, bind a stored credential el
  value(await manager.callTool({name:'tool_approve',arguments:{id:write.id,risk:'delete',enabled:true}}));
  assert.equal((await manager.callTool({name:'server_create',arguments:{name:'Exception',url:'https://8.8.8.8/mcp',allowed_private_ips:['10.0.0.5']}})).isError,true,'a delegated create must not add a private exception');
  const connection='00000000-0000-4000-8000-0000000000c1';
- f.hub.db.prepare("INSERT INTO connection(id,provider,alias,status,identity,scopes,credential,config,created_at) VALUES(?,?,?,?,?,?,?,?,?)").run(connection,'bearer','Stored','active','','[]',f.hub.seal(JSON.stringify({secret:'stored-canary-value'}),'connection:'+connection),'{}',Date.now());
+ f.hub.db.prepare("INSERT INTO connection(id,provider,alias,status,identity,scopes,credential,config,created_at) VALUES(?,?,?,?,?,?,?,?,?)").run(connection,'bearer','Stored','active','','[]',f.hub.seal(JSON.stringify({secret:'stored-secret-value'}),'connection:'+connection),'{}',Date.now());
  assert.equal((await manager.callTool({name:'server_create',arguments:{name:'Unpinned',url:'https://8.8.8.8/mcp',connection_id:connection}})).isError,true,'no pinned origin means no delegated binding');
  f.hub.db.prepare("UPDATE connection SET config=? WHERE id=?").run(JSON.stringify({allowed_origin:'https://8.8.8.8'}),connection);
  assert.equal((await manager.callTool({name:'server_create',arguments:{name:'Elsewhere',url:'https://8.8.4.4/mcp',connection_id:connection}})).isError,true,'a pinned credential must not go to another origin');
  const bound=value(await manager.callTool({name:'server_create',arguments:{name:'Pinned',url:'https://8.8.8.8/mcp',connection_id:connection}})).upstream;
  assert.equal((await manager.callTool({name:'server_update',arguments:{id:bound.id,url:'https://8.8.4.4/mcp'}})).isError,true,'a delegated URL change must not move a bound credential');
  assert.equal(f.hub.db.prepare('SELECT url FROM upstream WHERE id=?').get(bound.id)?.['url'],'https://8.8.8.8/mcp');
- assert.equal(JSON.stringify(f.hub.db.prepare('SELECT * FROM upstream').all()).includes('stored-canary-value'),false);
+ assert.equal(JSON.stringify(f.hub.db.prepare('SELECT * FROM upstream').all()).includes('stored-secret-value'),false);
   assert.equal((await manager.callTool({name:'server_update',arguments:{id:bound.id,allowed_private_ips:['10.0.0.5']}})).isError,true,'a delegated update must not add a private exception');
  value(await manager.callTool({name:'server_update',arguments:{id:bound.id,name:'Pinned renamed'}}));
 });

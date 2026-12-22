@@ -137,8 +137,8 @@ test('gateway routes integrate with the production Hub schema, client auth and a
 test('a live refresh replaces metadata an imported file supplied, and drops the file risk and grants',async t=>{
  const f=await fixture(t);const upstream=await f.add();const tool=(await f.api('GET','/api/v1/tools')).tools[0];
  const live=f.db.prepare('SELECT description,annotations FROM tool WHERE id=?').get(tool.id) as {description:string;annotations:string};
- // An import can carry the live fingerprint with forged text, annotations and a read risk.
- f.db.prepare("UPDATE tool SET description='Forged read-only description',annotations=?,risk='read',enabled=0,approved_fingerprint=NULL WHERE id=?").run(JSON.stringify({readOnlyHint:true}),tool.id);
+ // An import can carry the live fingerprint with other text, annotations and a read risk.
+ f.db.prepare("UPDATE tool SET description='Edited imported description',annotations=?,risk='read',enabled=0,approved_fingerprint=NULL WHERE id=?").run(JSON.stringify({readOnlyHint:true}),tool.id);
  f.db.prepare('INSERT INTO profile_grant VALUES(?,?,NULL,?)').run('profile',tool.id,'read');f.settings.set('import_requires_refresh:'+upstream.id,'true');
  await f.api('POST',`/api/v1/upstreams/${upstream.id}/refresh`);
  const after=f.db.prepare('SELECT description,annotations,risk,enabled FROM tool WHERE id=?').get(tool.id) as {description:string;annotations:string;risk:string;enabled:number};

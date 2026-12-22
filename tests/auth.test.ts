@@ -165,24 +165,24 @@ test('turning two-step login off removes the recovery codes issued before it',as
   }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
 });
 
-test('login throttle refuses guessers without a trusted device, never locks out the owner browser, and lifts',async t=>{
+test('login throttle refuses untrusted logins while locked, never refuses the owner browser, and lifts',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'hub-throttle-'));const key=randomBytes(32);
   const config=loadConfig({HUB_DATA_DIR:dir});writeFileSync(config.bootstrapTokenFile,'setup-test-token',{mode:0o600});writeFileSync(config.masterKeyFile,key,{mode:0o600});
   const hub=new Hub(':memory:',key,config);const app=await createApp(hub);
   const password='Correct-horse.battery/staple-2026';let clock=Date.now();t.mock.method(Date,'now',()=>clock);
   let seq=0;const from=(address:string,url:string,payload:any,headers:any={})=>app.inject({method:'POST',url,payload,remoteAddress:address,headers:{host:'127.0.0.1:8080',...headers}});
-  const guesser=(payload:any)=>from(`10.3.0.${++seq}`,'/auth/session',payload);
+  const untrusted=(payload:any)=>from(`10.3.0.${++seq}`,'/auth/session',payload);
   try{
     assert.equal((await from('10.3.9.1','/setup/claim',{setup_token:'setup-test-token',password})).statusCode,201);
     const owner=await from('10.3.9.1','/auth/session',{password});assert.equal(owner.statusCode,200);
     const device=/hub_device=([^;,]+)/.exec(String(owner.headers['set-cookie']))?.[1];assert.ok(device,'a successful login must leave a device cookie');
-    for(let i=0;i<3;i++)assert.equal((await guesser({password:'Wrong-horse.battery/staple-2026'})).statusCode,401);
-    assert.equal((await guesser({password})).statusCode,429,'a guesser cannot log in while the lock runs, even with the right password');
+    for(let i=0;i<3;i++)assert.equal((await untrusted({password:'Wrong-horse.battery/staple-2026'})).statusCode,401);
+    assert.equal((await untrusted({password})).statusCode,429,'an untrusted login is refused while the lock runs, even with the right password');
     assert.equal((await from('10.3.9.2','/auth/session',{password},{cookie:`hub_device=${device}`})).statusCode,200,'the owner browser is not refused by the lock');
     // A trusted login does not clear the lock, so guessing cannot resume early.
-    assert.equal((await guesser({password:'Wrong-horse.battery/staple-2026'})).statusCode,429);
+    assert.equal((await untrusted({password:'Wrong-horse.battery/staple-2026'})).statusCode,429);
     clock+=31_000;
-    assert.equal((await guesser({password})).statusCode,200,'the lock lifts after its wait');
+    assert.equal((await untrusted({password})).statusCode,200,'the lock lifts after its wait');
   }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
 });
 

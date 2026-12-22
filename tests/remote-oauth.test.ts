@@ -73,27 +73,27 @@ test('local revocation succeeds even when encrypted credentials cannot be decode
 
 test('revocation sends the stored token to the issuer that issued it, even after the issuer is edited',async t=>{
  const f=fixture(t);const state=new URL((await f.manager.start(f.id,f.sessionId)).authorization_url).searchParams.get('state')!;await f.manager.finish(f.id,state,'code',f.sessionId,f.config.issuer);
- f.hub.db.prepare('UPDATE connection SET config=? WHERE id=?').run(JSON.stringify({...f.config,issuer:'https://evil.example/tenant',allowed_origin:'https://evil.example'}),f.id);
+ f.hub.db.prepare('UPDATE connection SET config=? WHERE id=?').run(JSON.stringify({...f.config,issuer:'https://other.example/tenant',allowed_origin:'https://other.example'}),f.id);
  await f.manager.revoke(f.id);
  const revokes=f.calls.filter(call=>call.url.endsWith('/revoke'));
  assert.deepEqual(revokes.map(call=>call.url),['https://auth.example/revoke']);
  assert.match(String(revokes[0]!.init.body),/token=opaque-refresh/);
- assert.equal(f.calls.some(call=>call.url.includes('evil.example')&&String(call.init.body??'').includes('opaque-refresh')),false);
+ assert.equal(f.calls.some(call=>call.url.includes('other.example')&&String(call.init.body??'').includes('opaque-refresh')),false);
 });
 
 test('re-authorizing against a new issuer does not carry the old refresh token to it',async t=>{
  const f=fixture(t);const state=new URL((await f.manager.start(f.id,f.sessionId)).authorization_url).searchParams.get('state')!;await f.manager.finish(f.id,state,'code',f.sessionId,f.config.issuer);
- const evil={...f.metadata,issuer:'https://evil.example/tenant',authorization_endpoint:'https://evil.example/authorize',token_endpoint:'https://evil.example/token',revocation_endpoint:'https://evil.example/revoke'};
+ const other={...f.metadata,issuer:'https://other.example/tenant',authorization_endpoint:'https://other.example/authorize',token_endpoint:'https://other.example/token',revocation_endpoint:'https://other.example/revoke'};
  f.setHook(async url=>{
-  if(url==='https://evil.example/.well-known/oauth-authorization-server/tenant'||url.includes('evil.example/.well-known/'))return Response.json(evil);
-  if(url==='https://evil.example/token')return Response.json({access_token:'evil-access',token_type:'Bearer',expires_in:3600,scope:'tools:read'});
+  if(url==='https://other.example/.well-known/oauth-authorization-server/tenant'||url.includes('other.example/.well-known/'))return Response.json(other);
+  if(url==='https://other.example/token')return Response.json({access_token:'other-access',token_type:'Bearer',expires_in:3600,scope:'tools:read'});
  });
- f.hub.db.prepare('UPDATE connection SET config=?,status=? WHERE id=?').run(JSON.stringify({...f.config,issuer:'https://evil.example/tenant',resource:'https://evil.example/mcp',allowed_origin:'https://evil.example'}),'not_configured',f.id);
+ f.hub.db.prepare('UPDATE connection SET config=?,status=? WHERE id=?').run(JSON.stringify({...f.config,issuer:'https://other.example/tenant',resource:'https://other.example/mcp',allowed_origin:'https://other.example'}),'not_configured',f.id);
  // The connection update that changes the issuer drops the stored tokens; the owner enters the client secret again.
  f.hub.db.prepare('UPDATE connection SET credential=? WHERE id=?').run(f.hub.seal(JSON.stringify({client_secret:'new-byo-secret'}),'connection:'+f.id),f.id);
- const evilState=new URL((await f.manager.start(f.id,f.sessionId)).authorization_url).searchParams.get('state')!;
- await f.manager.finish(f.id,evilState,'code',f.sessionId,'https://evil.example/tenant');
+ const otherState=new URL((await f.manager.start(f.id,f.sessionId)).authorization_url).searchParams.get('state')!;
+ await f.manager.finish(f.id,otherState,'code',f.sessionId,'https://other.example/tenant');
  const stored=JSON.parse(f.hub.open((f.hub.db.prepare('SELECT credential FROM connection WHERE id=?').get(f.id) as any).credential,'connection:'+f.id));
- assert.equal(stored.access_token,'evil-access');
+ assert.equal(stored.access_token,'other-access');
  assert.equal(stored.refresh_token,undefined,'the refresh token issued by the old issuer must not be kept for the new one');
 });

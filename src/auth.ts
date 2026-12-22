@@ -16,7 +16,7 @@ const limited = {rateLimit:{max:8,timeWindow:'1 minute'}};
 // Account-wide login throttle. Failed passwords and second factors count across all addresses. Three failures in
 // 15 minutes start a lock of 30 seconds, growing by 30 seconds per further failure up to 5 minutes. While locked, a
 // request without a trusted device is refused before its password is checked. A browser that logged in before
-// holds a device cookie and is not refused by the lock, so guessing from outside cannot shut the owner out.
+// holds a device cookie and is not refused by the lock, so the owner's own browser is never shut out by it.
 const loginWindowMs=15*60_000,loginLockStepMs=30_000,loginLockMaxMs=5*60_000;
 const trustedDeviceMs=30*24*3600_000,trustedDeviceLimit=20;
 function loginThrottle(){
