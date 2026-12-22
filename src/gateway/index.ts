@@ -232,6 +232,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
    for(const tool of tools){
     if(!names.has(tool.name))continue;
     const risk=classifyRisk(tool.name,JSON.parse(tool.annotations));
+    const order:string[]=['read','write','delete'];if(isDelegated(req)&&order.indexOf(risk)<order.indexOf(tool.risk))fail('owner_required_for_lower_risk',403);
     hub.db.prepare('UPDATE tool SET risk=?,enabled=1,approved_fingerprint=fingerprint,previous_metadata=NULL WHERE id=?').run(risk,tool.id);
     hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);riskCounts[risk]++;approved++;audit('tool.approve',tool.id,'success','trusted_server_annotations');
    }
