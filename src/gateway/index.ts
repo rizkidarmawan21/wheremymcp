@@ -205,6 +205,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
    audit('upstream.create',id);audit('upstream.command',id);return {upstream:publicUpstream(getUpstream(id),req)};
   }
   const allowed=b.allowed_private_ips??[];if(!Array.isArray(allowed)||allowed.some(ip=>typeof ip!=='string'))fail('invalid_private_exception');
+  if(allowed.length&&isDelegated(req))fail('owner_required_for_private_exception',403);
   try{await validateTarget(b.url as string,allowed);}catch{fail('invalid_or_blocked_target');}
   if(b.connection_id!=null&&(typeof b.connection_id!=='string'||!hub.db.prepare("SELECT id FROM connection WHERE id=? AND status IN ('active','connected')").get(b.connection_id)))fail('invalid_connection');
   if(b.connection_id!=null&&isDelegated(req))assertPinnedOrigin(b.connection_id as string,b.url as string);
@@ -246,6 +247,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   if(isDelegated(req)&&connectionId!=null&&(connectionChanged||url!==u.url))assertPinnedOrigin(connectionId as string,url);
   const timeout=Number(b.timeout_ms??u.timeout_ms);if(!Number.isInteger(timeout)||timeout<100||timeout>60_000)fail('invalid_timeout');
   const urlChanged=url!==u.url,allowedChanged=JSON.stringify(allowed)!==JSON.stringify(JSON.parse(u.allowed_private_ips||'[]'));
+  if(allowedChanged&&isDelegated(req))fail('owner_required_for_private_exception',403);
   if(u.url.startsWith('native://')?(urlChanged||allowedChanged||connectionChanged):false)fail('native_server_binding_is_fixed');
   if(isStdio(u.url)&&(urlChanged||allowedChanged||connectionChanged))fail('command_server_has_no_url');
   if(urlChanged||allowedChanged)try{await validateTarget(url,allowed as string[]);}catch{fail('invalid_or_blocked_target');}

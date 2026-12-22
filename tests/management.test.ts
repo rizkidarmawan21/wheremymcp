@@ -40,25 +40,27 @@ test('management discovery is scoped and tokens cannot cross into owner REST or 
  await assert.rejects(f.connect(ordinary.json().token));await assert.rejects(f.connect(issued.token,'/mcp'));
 });
 
-test('delegated management cannot lower a tool risk or bind a stored credential to another origin',async t=>{
+test('delegated management cannot lower a tool risk, bind a stored credential elsewhere, or add private exceptions',async t=>{
  const upstream=await managedUpstream(t);const port=(upstream.address() as any).port;
- const url=`http://127.0.0.1:${port}/mcp`,otherUrl=`http://127.0.0.1:${port+1}/mcp`;
+ const url=`http://127.0.0.1:${port}/mcp`;
  const f=await fixture(t),issued=await f.issue(['read','write','delete']),manager=await f.connect(issued.token);
- const server=value(await manager.callTool({name:'server_create',arguments:{name:'Risk MCP',url,allowed_private_ips:['127.0.0.1']}})).upstream;
+ const server=(await f.owner('POST','/api/v1/upstreams',{name:'Risk MCP',url,allowed_private_ips:['127.0.0.1']})).json().upstream;
  value(await manager.callTool({name:'server_auto_approve',arguments:{id:server.id,trust_server:true}}));
  const write=value(await manager.callTool({name:'tools_list',arguments:{server_id:server.id,search:'write_project'}})).items[0];
  assert.equal((await manager.callTool({name:'tool_approve',arguments:{id:write.id,risk:'read',enabled:true}})).isError,true,'a delegated approval must not lower risk');
  assert.equal(f.hub.db.prepare('SELECT risk FROM tool WHERE id=?').get(write.id)?.['risk'],'write');
  value(await manager.callTool({name:'tool_approve',arguments:{id:write.id,risk:'delete',enabled:true}}));
+ assert.equal((await manager.callTool({name:'server_create',arguments:{name:'Exception',url:'https://8.8.8.8/mcp',allowed_private_ips:['10.0.0.5']}})).isError,true,'a delegated create must not add a private exception');
  const connection='00000000-0000-4000-8000-0000000000c1';
  f.hub.db.prepare("INSERT INTO connection(id,provider,alias,status,identity,scopes,credential,config,created_at) VALUES(?,?,?,?,?,?,?,?,?)").run(connection,'bearer','Stored','active','','[]',f.hub.seal(JSON.stringify({secret:'stored-canary-value'}),'connection:'+connection),'{}',Date.now());
- assert.equal((await manager.callTool({name:'server_create',arguments:{name:'Unpinned',url,connection_id:connection,allowed_private_ips:['127.0.0.1']}})).isError,true,'no pinned origin means no delegated binding');
- f.hub.db.prepare("UPDATE connection SET config=? WHERE id=?").run(JSON.stringify({allowed_origin:`http://127.0.0.1:${port}`}),connection);
- assert.equal((await manager.callTool({name:'server_create',arguments:{name:'Elsewhere',url:otherUrl,connection_id:connection,allowed_private_ips:['127.0.0.1']}})).isError,true,'a pinned credential must not go to another origin');
- const bound=value(await manager.callTool({name:'server_create',arguments:{name:'Pinned',url,connection_id:connection,allowed_private_ips:['127.0.0.1']}})).upstream;
- assert.equal((await manager.callTool({name:'server_update',arguments:{id:bound.id,url:otherUrl}})).isError,true,'a delegated URL change must not move a bound credential');
- assert.equal(f.hub.db.prepare('SELECT url FROM upstream WHERE id=?').get(bound.id)?.['url'],url);
+ assert.equal((await manager.callTool({name:'server_create',arguments:{name:'Unpinned',url:'https://8.8.8.8/mcp',connection_id:connection}})).isError,true,'no pinned origin means no delegated binding');
+ f.hub.db.prepare("UPDATE connection SET config=? WHERE id=?").run(JSON.stringify({allowed_origin:'https://8.8.8.8'}),connection);
+ assert.equal((await manager.callTool({name:'server_create',arguments:{name:'Elsewhere',url:'https://8.8.4.4/mcp',connection_id:connection}})).isError,true,'a pinned credential must not go to another origin');
+ const bound=value(await manager.callTool({name:'server_create',arguments:{name:'Pinned',url:'https://8.8.8.8/mcp',connection_id:connection}})).upstream;
+ assert.equal((await manager.callTool({name:'server_update',arguments:{id:bound.id,url:'https://8.8.4.4/mcp'}})).isError,true,'a delegated URL change must not move a bound credential');
+ assert.equal(f.hub.db.prepare('SELECT url FROM upstream WHERE id=?').get(bound.id)?.['url'],'https://8.8.8.8/mcp');
  assert.equal(JSON.stringify(f.hub.db.prepare('SELECT * FROM upstream').all()).includes('stored-canary-value'),false);
+  assert.equal((await manager.callTool({name:'server_update',arguments:{id:bound.id,allowed_private_ips:['10.0.0.5']}})).isError,true,'a delegated update must not add a private exception');
  value(await manager.callTool({name:'server_update',arguments:{id:bound.id,name:'Pinned renamed'}}));
 });
 
@@ -73,7 +75,7 @@ async function managedUpstream(t:any){
 test('management creates a server, bulk grants access and issues a working agent client using shared policy',async t=>{
  const upstream=await managedUpstream(t);
  const f=await fixture(t),issued=await f.issue(['read','write','delete']),manager=await f.connect(issued.token);
- const server=value(await manager.callTool({name:'server_create',arguments:{name:'Managed MCP',url:`http://127.0.0.1:${(upstream.address() as any).port}/mcp`,allowed_private_ips:['127.0.0.1']}})).upstream;
+ const server=(await f.owner('POST','/api/v1/upstreams',{name:'Managed MCP',url:`http://127.0.0.1:${(upstream.address() as any).port}/mcp`,allowed_private_ips:['127.0.0.1']})).json().upstream;
  const approved=value(await manager.callTool({name:'server_auto_approve',arguments:{id:server.id,trust_server:true}}));assert.equal(approved.approved,2);
  for(const [name,args] of [['server_auto_approve',{id:server.id,trust_server:true,allow_writes:true}],['server_update',{id:server.id,write_policy:'allow'}]] as const)assert.equal((await manager.callTool({name,arguments:args})).isError,true);
  assert.equal((await f.owner('PATCH',`/api/v1/upstreams/${server.id}`,{write_policy:'allow'})).json().upstream.write_policy,'allow');
@@ -100,7 +102,8 @@ test('management creates a server, bulk grants access and issues a working agent
  assert.ok(combined.some(tool=>tool.name==='wheremymcp_manage_servers_list_builtin_1'));
  assert.equal(value(await agent.callTool({name:'wheremymcp_manage_servers_list_builtin_1',arguments:{}})).upstreams.length,1);
  const write=agentTools.find(tool=>tool.description==='Write a project')!;await assert.rejects(agent.callTool({name:write.name,arguments:{}}));
- const audit=f.hub.db.prepare("SELECT principal FROM audit_event WHERE action='upstream.create' AND resource=?").get(server.id) as any;assert.equal(audit.principal,'management:'+issued.client.id);
+ const audit=f.hub.db.prepare("SELECT principal FROM audit_event WHERE action='upstream.create' AND resource=?").get(server.id) as any;assert.equal(audit.principal,'owner');
+ const delegatedServer=value(await manager.callTool({name:'server_create',arguments:{name:'Public registry',url:'https://8.8.8.8/mcp'}})).upstream;const delegatedAudit=f.hub.db.prepare("SELECT principal FROM audit_event WHERE action='upstream.create' AND resource=?").get(delegatedServer.id) as any;assert.equal(delegatedAudit.principal,'management:'+issued.client.id);
  assert.equal((await manager.callTool({name:'server_delete',arguments:{id:server.id,confirm:false}})).isError,true);
  value(await manager.callTool({name:'client_revoke',arguments:{id:issuedAgent.client.id,confirm:true}}));await assert.rejects(agent.listTools());
  const defaultProfile=f.hub.db.prepare('SELECT id FROM profile WHERE is_default=1').pluck().get() as string;
