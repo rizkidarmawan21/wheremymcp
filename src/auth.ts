@@ -31,24 +31,43 @@ function loginThrottle(){
     },
   };
 }
+// A browser that keeps failing with its device cookie loses the exemption after this many failures.
+const trustedDeviceFailureLimit=5;
+function presentedDevice(request:FastifyRequest):string|undefined{const token=request.cookies.hub_device;return token&&token.length<=512?hashToken(token):undefined;}
 function trustedDevices(hub:Hub){
+  // Failure counts stay in memory: they only ever cover the bounded set of stored devices.
+  const failures=new Map<string,number>();
   return {
     has(request:FastifyRequest):boolean{
-      const token=request.cookies.hub_device;if(!token||token.length>512)return false;
+      const key=presentedDevice(request);if(!key)return false;
       hub.db.prepare('DELETE FROM trusted_device WHERE expires_at<=?').run(Date.now());
-      return !!hub.db.prepare('SELECT 1 FROM trusted_device WHERE hash=?').get(hashToken(token));
+      return !!hub.db.prepare('SELECT 1 FROM trusted_device WHERE hash=?').get(key);
     },
-    remember(reply:FastifyReply):void{
-      const token=randomBytes(32).toString('base64url'),now=Date.now();
+    fail(request:FastifyRequest):void{
+      const key=presentedDevice(request);if(!key)return;
+      const count=(failures.get(key)??0)+1;
+      if(count>=trustedDeviceFailureLimit){failures.delete(key);hub.db.prepare('DELETE FROM trusted_device WHERE hash=?').run(key);return;}
+      failures.set(key,count);
+    },
+    remember(request:FastifyRequest,reply:FastifyReply):void{
+      const token=randomBytes(32).toString('base64url'),now=Date.now(),presented=presentedDevice(request);
+      if(presented)failures.delete(presented);
       hub.db.transaction(()=>{
         hub.db.prepare('DELETE FROM trusted_device WHERE expires_at<=?').run(now);
-        hub.db.prepare('DELETE FROM trusted_device WHERE hash IN (SELECT hash FROM trusted_device ORDER BY expires_at DESC LIMIT -1 OFFSET ?)').run(trustedDeviceLimit-1);
         hub.db.prepare('INSERT INTO trusted_device(hash,expires_at) VALUES(?,?)').run(hashToken(token),now+trustedDeviceMs);
+        // The newest record has the latest expiry, so trimming after the insert keeps it.
+        hub.db.prepare('DELETE FROM trusted_device WHERE hash IN (SELECT hash FROM trusted_device ORDER BY expires_at DESC LIMIT -1 OFFSET ?)').run(trustedDeviceLimit);
       })();
       reply.setCookie('hub_device',token,{...cookieOptions(hub),maxAge:Math.floor(trustedDeviceMs/1000)});
     },
-    clear():void{hub.db.prepare('DELETE FROM trusted_device').run();},
+    clear():void{hub.db.prepare('DELETE FROM trusted_device').run();failures.clear();},
   };
+}
+// Replaces every recovery code with ten new ones and returns them once.
+function replaceRecoveryCodes(hub:Hub):string[]{
+  const codes=Array.from({length:10},()=>randomBytes(16).toString('hex'));
+  hub.db.transaction(()=>{hub.db.prepare('DELETE FROM recovery_code').run();for(const code of codes)hub.db.prepare('INSERT INTO recovery_code VALUES(?)').run(hashToken(code));})();
+  return codes;
 }
 
 export function ownerGuard(hub: Hub): OwnerGuard {
@@ -112,20 +131,20 @@ export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:Owne
     const original=hub.db.prepare('SELECT * FROM owner WHERE id=1').get() as any;
     const validPassword=original && await verifyPassword(hub,body.password);
     const owner=hub.db.prepare('SELECT * FROM owner WHERE id=1').get() as any;
-    if(!validPassword || !owner || owner.password_hash!==original.password_hash) {throttle.fail(Date.now());hub.audit({action:'auth.login',outcome:'deny',detail:'invalid_credentials'});throw httpError(401,'Authentication failed');}
+    if(!validPassword || !owner || owner.password_hash!==original.password_hash) {throttle.fail(Date.now());if(trusted)devices.fail(request);hub.audit({action:'auth.login',outcome:'deny',detail:'invalid_credentials'});throw httpError(401,'Authentication failed');}
     if(!owner.mfa_enabled && (body.totp || body.recovery_code)) {hub.audit({action:'auth.login',outcome:'deny',detail:'mfa_off_with_factor'});return reply.code(401).send({error:'mfa_required',message:'MFA is disabled on this owner; remove the code fields and retry',mfa_required:true});}
     if(owner.mfa_enabled) {
       let valid=false;
       if(body.recovery_code) valid=hub.db.prepare('DELETE FROM recovery_code WHERE hash=?').run(hashToken(body.recovery_code)).changes===1;
       else valid=hub.consumeTotp(body.totp);
-      if(!valid){throttle.fail(Date.now());hub.audit({action:'auth.login',outcome:'deny',detail:'mfa_required'});return reply.code(401).send({error:'mfa_required',message:'A valid MFA or recovery code is required',mfa_required:true});}
+      if(!valid){throttle.fail(Date.now());if(trusted)devices.fail(request);hub.audit({action:'auth.login',outcome:'deny',detail:'mfa_required'});return reply.code(401).send({error:'mfa_required',message:'A valid MFA or recovery code is required',mfa_required:true});}
     }
     const token=randomBytes(32).toString('base64url'),csrf=randomBytes(32).toString('base64url'),id=randomUUID(),now=Date.now();
     hub.prune();
     // Sessions are bounded to prevent indefinite accumulation on repeated logins.
     hub.db.prepare('DELETE FROM session WHERE id IN (SELECT id FROM session ORDER BY created_at DESC LIMIT -1 OFFSET 19)').run();
     hub.db.prepare('INSERT INTO session VALUES(?,?,?,?,?,?,?)').run(id,hashToken(token),hashToken(csrf),hub.seal(csrf,`csrf:${id}`),now,now,now+hub.config.sessionTtlMs);
-    reply.setCookie('hub_session',token,cookieOptions(hub));devices.remember(reply);hub.audit({action:'auth.login',principal:'owner'});
+    reply.setCookie('hub_session',token,cookieOptions(hub));devices.remember(request,reply);hub.audit({action:'auth.login',principal:'owner'});
     return {csrf_token:csrf,mfa_enabled:!!owner.mfa_enabled};
   });
   app.get('/auth/session',async(request)=>{
@@ -146,11 +165,14 @@ export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:Owne
     const uri=totp.toString();
     return {secret:secret.base32,uri,qr_svg:await QRCode.toString(uri,{type:'svg',margin:1,width:240,errorCorrectionLevel:'M'})};
   });
-  app.post('/auth/mfa/enable',{preHandler:requireOwner,config:limited},async(request)=>{
+  app.post('/auth/mfa/enable',{preHandler:requireOwner,config:limited},async(request,reply)=>{
     const body=z.object({password:z.string().max(1024),totp:z.string().regex(/^\d{6}$/)}).strict().parse(request.body);
     if(!(await hub.verifyStepUp(body.password))||!hub.consumeTotp(body.totp))throw httpError(401,'Password or authenticator code is not valid');
-    hub.db.prepare('UPDATE owner SET mfa_enabled=1 WHERE id=1').run();devices.clear();
-    hub.db.prepare('DELETE FROM session WHERE id<>?').run(request.ownerSession!.id);hub.audit({action:'auth.mfa.enable',principal:'owner'});return {ok:true};
+    hub.db.prepare('UPDATE owner SET mfa_enabled=1 WHERE id=1').run();devices.clear();devices.remember(request,reply);
+    // Disabling deletes the recovery codes, so enabling again issues a fresh set when none are left.
+    const left=hub.db.prepare('SELECT COUNT(*) AS n FROM recovery_code').get() as {n:number};
+    const recovery_codes=left.n===0?replaceRecoveryCodes(hub):[];
+    hub.db.prepare('DELETE FROM session WHERE id<>?').run(request.ownerSession!.id);hub.audit({action:'auth.mfa.enable',principal:'owner'});return {ok:true,recovery_codes};
   });
   app.post('/auth/mfa/disable',{preHandler:requireOwner,config:limited},async(request)=>{
     if(hub.config.publicMode)throw httpError(403,'MFA cannot be disabled in public mode');
@@ -161,16 +183,15 @@ export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:Owne
     hub.db.prepare('UPDATE owner SET mfa_enabled=0,totp_secret=NULL,last_totp_step=NULL WHERE id=1').run();
     clearSessions(hub);devices.clear();hub.audit({action:'auth.mfa.disable',principal:'owner'});return {ok:true,reauthenticate:true,recovery_codes_invalidated:true};
   });
-  app.post('/auth/password',{preHandler:requireOwner,config:limited},async(request)=>{
+  app.post('/auth/password',{preHandler:requireOwner,config:limited},async(request,reply)=>{
     const body=z.object({password:z.string().max(1024),new_password:passwordSchema,totp:z.string().max(10).optional()}).strict().parse(request.body);
     if(!(await hub.verifyStepUp(body.password,body.totp)))throw httpError(401,'Step-up authentication failed');
-    hub.db.prepare('UPDATE owner SET password_hash=? WHERE id=1').run(await passwordHash(body.new_password));clearSessions(hub);devices.clear();hub.audit({action:'auth.password.change',principal:'owner'});return {ok:true,reauthenticate:true};
+    hub.db.prepare('UPDATE owner SET password_hash=? WHERE id=1').run(await passwordHash(body.new_password));clearSessions(hub);devices.clear();devices.remember(request,reply);hub.audit({action:'auth.password.change',principal:'owner'});return {ok:true,reauthenticate:true};
   });
   app.post('/auth/recovery-codes',{preHandler:requireOwner,config:limited},async(request)=>{
     const body=z.object({password:z.string().max(1024),totp:z.string().max(10).optional()}).strict().parse(request.body);
     if(!(await hub.verifyStepUp(body.password,body.totp)))throw httpError(401,'Step-up authentication failed');
-    const codes=Array.from({length:10},()=>randomBytes(16).toString('hex'));
-    hub.db.transaction(()=>{hub.db.prepare('DELETE FROM recovery_code').run();for(const code of codes)hub.db.prepare('INSERT INTO recovery_code VALUES(?)').run(hashToken(code));})();
+    const codes=replaceRecoveryCodes(hub);
     hub.audit({action:'auth.recovery.rotate',principal:'owner'});return {recovery_codes:codes};
   });
 }
