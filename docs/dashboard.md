@@ -18,6 +18,7 @@ The dashboard is a React application in `web/`, built with Vite, Tailwind CSS an
 | Audit log | Filter by action, result, client, resource, profile, account and time; cursor pagination. Events never contain tool arguments or results. |
 | Backups | Create and download encrypted backups; export and import the credential-free configuration. |
 | Security | Two-step login, password, recovery codes, emergency stop. |
+| Guide | How the gateway works, the setup steps, what each page is for, common problems, and a tour of the main pages. |
 | Settings | Audit retention; read-only diagnostics. |
 
 Unsupported providers are not offered. OAuth consent remains an external provider flow, with the provider hostname and requested scopes visible before leaving the instance. Broad Google Drive scopes require `broad_scope_acknowledged` under **Other settings** and provider verification. Account names match the server's letters/digits/dot/underscore/hyphen format.

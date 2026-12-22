@@ -3,6 +3,7 @@ import {
   ActivityIcon,
   ArchiveIcon,
   BookOpenIcon,
+  CircleHelpIcon,
   CircleStopIcon,
   HomeIcon,
   KeyRoundIcon,
@@ -19,10 +20,12 @@ import {
   WrenchIcon,
   type LucideIcon,
 } from "lucide-react"
+import { cn } from "cn"
 
 import { Brand } from "@/components/brand"
 import { attempt, useDialogs } from "@/components/dialogs"
 import { useOwner } from "@/components/owner"
+import { TourPanel, TourProvider, useTour } from "@/components/tour"
 import { Button } from "@/components/ui/button"
 import {
   Sidebar,
@@ -47,6 +50,7 @@ import { AuditPage } from "@/pages/audit"
 import { BackupsPage } from "@/pages/backups"
 import { ClientsPage } from "@/pages/clients"
 import { ConnectionsPage } from "@/pages/connections"
+import { GuidePage } from "@/pages/guide"
 import { ProfilesPage } from "@/pages/profiles"
 import { SecurityPage } from "@/pages/security"
 import { ServersPage } from "@/pages/servers"
@@ -91,7 +95,8 @@ const groups: { label?: string; entries: Entry[] }[] = [
   },
 ]
 const settings: Entry = { key: "settings", label: "Settings", icon: SettingsIcon, page: SettingsPage }
-const entries = [...groups.flatMap((group) => group.entries), settings]
+const guide: Entry = { key: "guide", label: "Guide", icon: CircleHelpIcon, page: GuidePage }
+const entries = [...groups.flatMap((group) => group.entries), guide, settings]
 // Bookmarks from the previous dashboard.
 const renamed: Record<string, string> = { upstreams: "servers", management: "clients" }
 
@@ -120,13 +125,22 @@ export function useEmergencyStop() {
 }
 
 export function Shell() {
+  return (
+    <TourProvider>
+      <Pages />
+    </TourProvider>
+  )
+}
+
+function Pages() {
   const [entry, setEntry] = useState(currentEntry)
   const { setStopped } = useOwner()
+  const { step } = useTour()
   const main = useRef<HTMLElement>(null)
   useEffect(() => {
     const change = () => {
       setEntry(currentEntry())
-      main.current?.focus({ preventScroll: true })
+      if (!document.activeElement?.closest("[data-tour]")) main.current?.focus({ preventScroll: true })
       scrollTo(0, 0)
     }
     addEventListener("hashchange", change)
@@ -148,11 +162,12 @@ export function Shell() {
       <Navigation active={entry.key} />
       <SidebarInset className="min-w-0">
         <Header title={entry.label} />
-        <main id="main" ref={main} tabIndex={-1} className="mx-auto w-full max-w-7xl flex-1 space-y-6 p-4 outline-none lg:p-6">
+        <main id="main" ref={main} tabIndex={-1} className={cn("mx-auto w-full max-w-7xl flex-1 space-y-6 p-4 outline-none lg:p-6", step !== null && "pb-64 lg:pb-64")}>
           <Suspense fallback={<Skeleton className="h-64 w-full" />}>
             <Page key={entry.key} />
           </Suspense>
         </main>
+        <TourPanel />
       </SidebarInset>
     </SidebarProvider>
   )
@@ -237,6 +252,7 @@ function Navigation({ active }: { active: string }) {
           ))}
           <SidebarGroup className="mt-auto">
             <SidebarMenu className="gap-1">
+              <NavLink entry={guide} active={active} />
               <NavLink entry={settings} active={active} />
               <SidebarMenuItem>
                 <SidebarMenuButton onClick={toggleTheme} tooltip="Change theme">

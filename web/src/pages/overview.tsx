@@ -5,6 +5,7 @@ import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from "recharts"
 import { useOwner } from "@/components/owner"
 import { Load, PageHeader, ReloadButton } from "@/components/page"
 import { useEmergencyStop } from "@/components/shell"
+import { useTour } from "@/components/tour"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -314,6 +315,7 @@ function Lists({ servers, events }: { servers: Server[]; events: AuditEvent[] })
 }
 
 function GettingStarted({ counts }: { counts: Record<string, number> }) {
+  const { start } = useTour()
   const steps = [
     { title: "Add an MCP server", text: "Paste its URL or the command that starts it. Its tools can be enabled in the same step.", href: "#servers", done: !!counts.upstreams && !!counts.enabled_tools },
     { title: "Give a profile access", text: "Choose which tools agents may use.", href: "#profiles", done: !!counts.grants },
@@ -323,11 +325,16 @@ function GettingStarted({ counts }: { counts: Record<string, number> }) {
   if (!left.length) return null
   return (
     <Card>
-      <CardHeader>
+      <CardHeader className="max-sm:grid-cols-1! max-sm:grid-rows-none!">
         <CardTitle>
           <h2>Finish setting up</h2>
         </CardTitle>
         <CardDescription>{plural(left.length, "step")} left until an agent can call its first tool.</CardDescription>
+        <CardAction className="max-sm:col-start-1 max-sm:row-span-1 max-sm:row-start-3 max-sm:mt-2 max-sm:justify-self-start">
+          <Button variant="outline" onClick={start}>
+            Take the tour
+          </Button>
+        </CardAction>
       </CardHeader>
       <CardContent>
         <ol className="divide-y">

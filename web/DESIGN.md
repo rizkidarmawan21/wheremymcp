@@ -24,9 +24,10 @@ The values live in `src/index.css`.
 ## Layout
 
 - The sidebar is 256 px, with a 48 px header row that lines up with the page header. It groups pages by job: sources,
-  access, instance. Settings, theme and logout sit at the bottom.
+  access, instance. Guide, settings, theme and logout sit at the bottom.
 - The page header holds the only `h1` and the emergency stop. A row below it says what the page is for and holds its
   actions. One filled button per page.
+- The tour is a small panel that opens real pages one by one. It never starts by itself and never blocks the page.
 - Lists are tables with a grey header row. Put the column that decides the next action early.
 - Overview answers two questions: are my agents working, and does anything need me? Servers with a problem come first.
 

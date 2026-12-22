@@ -31,7 +31,7 @@ export async function createApp(hub:Hub){
     if(config.publicMode)reply.header('strict-transport-security','max-age=31536000');
     // Probes expose only process/store availability and never configuration or credentials.
     if(request.method==='GET' && ['/health/live','/health/ready'].includes(request.url)) return;
-    if(!request.headers.host || !hosts.has(request.headers.host.toLowerCase()))throw httpError(403,'Host is not allowed');
+    if(!request.headers.host || !hosts.has(request.headers.host.toLowerCase()))throw httpError(403,'Host is not allowed. Open this instance at the address set in HUB_ORIGIN.');
     if(request.headers.origin && request.headers.origin!==config.origin)throw httpError(403,'Origin is not allowed');
     if(isManagementDispatch(hub,request))return;
     const forwarded=Object.keys(request.headers).some(k=>k==='forwarded'||k.startsWith('x-forwarded-'));

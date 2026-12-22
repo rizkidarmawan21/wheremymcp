@@ -400,6 +400,41 @@ test('owner uses skills, audit, backups, settings, security and logout through t
   } finally { await app.stop(); }
 });
 
+test('a new owner can take the tour and open every page from the guide', {timeout: 60_000}, async () => {
+  const app = await startDashboard([]);
+  const {page, view} = app;
+  const tour = page.getByRole('region', {name: 'Tour'});
+  const heading = (name: string) => page.getByRole('heading', {name, exact: true, level: 1}).waitFor();
+  try {
+    await app.claim();
+    assert.equal(await tour.count(), 0, 'The tour must not start by itself');
+    await page.getByRole('button', {name: 'Take the tour'}).click();
+    for (const [index, name] of ['MCP servers', 'Accounts', 'Profiles', 'Agent clients', 'Approvals', 'Audit log'].entries()) {
+      await heading(name);
+      await tour.getByText(`Step ${index + 1} of 6`).waitFor();
+      await page.waitForFunction(() => !!document.activeElement?.closest('[data-tour]'));
+      await page.keyboard.press('Enter');
+    }
+    await heading('Overview');
+    assert.equal(await tour.count(), 0);
+
+    await view('guide');
+    await page.getByRole('main').getByRole('button', {name: 'Take the tour'}).click();
+    await tour.getByRole('button', {name: 'Next'}).click();
+    await tour.getByRole('button', {name: 'Back'}).click();
+    await heading('MCP servers');
+    await tour.getByRole('button', {name: 'Next'}).focus();
+    await page.keyboard.press('Escape');
+    await tour.waitFor({state: 'detached'});
+
+    await view('guide');
+    const links = await page.getByRole('main').getByRole('link').evaluateAll(items => items.map(item => item.getAttribute('href')!.slice(1)));
+    const reachable = Object.keys(pages).filter(name => !['overview', 'guide'].includes(name));
+    assert.deepEqual([...new Set(links)].sort(), reachable.sort());
+    assert.deepEqual(app.problems, []);
+  } finally { await app.stop(); }
+});
+
 test('copy buttons work over plain HTTP, where browsers hide the clipboard API', {timeout: 60_000}, async () => {
   const app = await startDashboard([]);
   const {page} = app;

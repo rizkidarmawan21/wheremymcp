@@ -17,7 +17,7 @@ export const password = 'Local-browser-password-123';
 export const credential = 'credential-canary-browser';
 export const pages = {
   overview: 'Overview', servers: 'MCP servers', tools: 'Tools', connections: 'Accounts', skills: 'Skills', clients: 'Agent clients',
-  profiles: 'Profiles', approvals: 'Approvals', audit: 'Audit log', backups: 'Backups', security: 'Security', settings: 'Settings',
+  profiles: 'Profiles', approvals: 'Approvals', audit: 'Audit log', backups: 'Backups', security: 'Security', guide: 'Guide', settings: 'Settings',
 } as const;
 export type PageName = keyof typeof pages;
 export interface FixtureTool {name: string; description?: string; annotations?: Record<string, unknown>; inputSchema: {type: 'object'; [key: string]: unknown}}
