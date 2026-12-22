@@ -39,7 +39,7 @@ Database tables are defined in `src/core.ts`. All opaque IDs are UUID strings un
 
 - `GET /api/v1/setup` returns `{claimed, public_mode, csrf_required:true}`.
 - `POST /setup/claim` body `{setup_token,password}`; returns `{recovery_codes}`. No session auto-login.
-- `POST /auth/session` body `{password,totp?,recovery_code?}`; returns `{csrf_token,mfa_required?}` and session cookie on success.
+- `POST /auth/session` body `{password,totp?,recovery_code?}`; returns `{csrf_token,mfa_required?}` and session cookie on success. Failed passwords and second factors are counted for the owner across all addresses: three failures in 15 minutes lock logins from browsers without a `hub_device` cookie for 30 seconds, rising to 5 minutes (429). A browser that logged in earlier keeps that cookie for 30 days and is not refused by the lock. Changing the password or turning MFA off forgets all such browsers.
 - `GET /auth/session` returns `{authenticated,csrf_token?,mfa_enabled}`. CSRF token is encrypted in its session row.
 - `POST /auth/logout`, `POST /auth/mfa/setup` body `{password}` returns `{secret,uri,qr_svg}`, `POST /auth/mfa/enable` body `{password,totp}`, `POST /auth/mfa/disable` body `{password,totp}` returns `{ok,reauthenticate,recovery_codes_invalidated}` and deletes every recovery code.
 - `GET /api/v1/overview` returns `{counts,emergency_stop,recent_events}`.

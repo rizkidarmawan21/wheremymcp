@@ -13,6 +13,42 @@ declare module 'fastify' { interface FastifyRequest { ownerSession?: OwnerSessio
 const passwordSchema = z.string().min(8).max(256).refine(p => /[a-z]/.test(p) && /[A-Z]/.test(p) && /[0-9]/.test(p) && /[^A-Za-z0-9]/.test(p), 'Password needs lowercase, uppercase, a digit and a symbol');
 export async function passwordHash(password: string): Promise<string> { return hash(password,{type:argon2id,memoryCost:65536,timeCost:3,parallelism:1}); }
 const limited = {rateLimit:{max:8,timeWindow:'1 minute'}};
+// Account-wide login throttle. Failed passwords and second factors count across all addresses. Three failures in
+// 15 minutes start a lock of 30 seconds, growing by 30 seconds per further failure up to 5 minutes. While locked, a
+// request without a trusted device is refused before its password is checked. A browser that logged in before
+// holds a device cookie and is not refused by the lock, so guessing from outside cannot shut the owner out.
+const loginWindowMs=15*60_000,loginLockStepMs=30_000,loginLockMaxMs=5*60_000;
+const trustedDeviceMs=30*24*3600_000,trustedDeviceLimit=20;
+function loginThrottle(){
+  const failures:number[]=[];let lockedUntil=0;
+  return {
+    assertOpen(now:number):void{if(lockedUntil>now)throw httpError(429,'Too many failed attempts; try again later');},
+    fail(now:number):void{
+      while(failures[0]!==undefined&&failures[0]<=now-loginWindowMs)failures.shift();
+      failures.push(now);
+      if(failures.length>=3)lockedUntil=Math.max(lockedUntil,now+Math.min(loginLockMaxMs,loginLockStepMs*(failures.length-2)));
+    },
+  };
+}
+function trustedDevices(){
+  const devices=new Map<string,number>();
+  return {
+    has(request:FastifyRequest):boolean{
+      const token=request.cookies.hub_device;if(!token||token.length>512)return false;
+      const key=hashToken(token),expires=devices.get(key);
+      if(expires===undefined)return false;
+      if(expires<=Date.now()){devices.delete(key);return false;}
+      return true;
+    },
+    remember(hub:Hub,reply:FastifyReply):void{
+      const token=randomBytes(32).toString('base64url');
+      while(devices.size>=trustedDeviceLimit)devices.delete(devices.keys().next().value!);
+      devices.set(hashToken(token),Date.now()+trustedDeviceMs);
+      reply.setCookie('hub_device',token,{...cookieOptions(hub),maxAge:Math.floor(trustedDeviceMs/1000)});
+    },
+    clear():void{devices.clear();},
+  };
+}
 
 export function ownerGuard(hub: Hub): OwnerGuard {
   return async (request, reply) => {
@@ -43,6 +79,7 @@ function cookieOptions(hub:Hub) {return {httpOnly:true,secure:hub.config.publicM
 export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:OwnerGuard):Promise<void> {
   app.get('/api/v1/setup',async()=>({claimed:!!hub.db.prepare('SELECT id FROM owner').get(),public_mode:hub.config.publicMode,csrf_required:true}));
   let hashing=false;
+  const throttle=loginThrottle(),devices=trustedDevices();
   app.post('/setup/claim',{config:limited},async(request,reply)=>{
     if(hub.db.prepare('SELECT id FROM owner').get() || hub.config.publicMode) throw httpError(404,'Setup is closed');
     if(hashing) throw httpError(429,'Setup is busy');
@@ -69,23 +106,25 @@ export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:Owne
 
   app.post('/auth/session',{config:limited},async(request,reply)=>{
     const body=z.object({password:z.string().max(1024),totp:z.string().max(10).optional(),recovery_code:z.string().max(128).optional()}).strict().parse(request.body);
+    const trusted=devices.has(request);
+    if(!trusted)throttle.assertOpen(Date.now());
     const original=hub.db.prepare('SELECT * FROM owner WHERE id=1').get() as any;
     const validPassword=original && await verifyPassword(hub,body.password);
     const owner=hub.db.prepare('SELECT * FROM owner WHERE id=1').get() as any;
-    if(!validPassword || !owner || owner.password_hash!==original.password_hash) {hub.audit({action:'auth.login',outcome:'deny',detail:'invalid_credentials'});throw httpError(401,'Authentication failed');}
+    if(!validPassword || !owner || owner.password_hash!==original.password_hash) {throttle.fail(Date.now());hub.audit({action:'auth.login',outcome:'deny',detail:'invalid_credentials'});throw httpError(401,'Authentication failed');}
     if(!owner.mfa_enabled && (body.totp || body.recovery_code)) {hub.audit({action:'auth.login',outcome:'deny',detail:'mfa_off_with_factor'});return reply.code(401).send({error:'mfa_required',message:'MFA is disabled on this owner; remove the code fields and retry',mfa_required:true});}
     if(owner.mfa_enabled) {
       let valid=false;
       if(body.recovery_code) valid=hub.db.prepare('DELETE FROM recovery_code WHERE hash=?').run(hashToken(body.recovery_code)).changes===1;
       else valid=hub.consumeTotp(body.totp);
-      if(!valid){hub.audit({action:'auth.login',outcome:'deny',detail:'mfa_required'});return reply.code(401).send({error:'mfa_required',message:'A valid MFA or recovery code is required',mfa_required:true});}
+      if(!valid){throttle.fail(Date.now());hub.audit({action:'auth.login',outcome:'deny',detail:'mfa_required'});return reply.code(401).send({error:'mfa_required',message:'A valid MFA or recovery code is required',mfa_required:true});}
     }
     const token=randomBytes(32).toString('base64url'),csrf=randomBytes(32).toString('base64url'),id=randomUUID(),now=Date.now();
     hub.prune();
     // Sessions are bounded to prevent indefinite accumulation on repeated logins.
     hub.db.prepare('DELETE FROM session WHERE id IN (SELECT id FROM session ORDER BY created_at DESC LIMIT -1 OFFSET 19)').run();
     hub.db.prepare('INSERT INTO session VALUES(?,?,?,?,?,?,?)').run(id,hashToken(token),hashToken(csrf),hub.seal(csrf,`csrf:${id}`),now,now,now+hub.config.sessionTtlMs);
-    reply.setCookie('hub_session',token,cookieOptions(hub));hub.audit({action:'auth.login',principal:'owner'});
+    reply.setCookie('hub_session',token,cookieOptions(hub));devices.remember(hub,reply);hub.audit({action:'auth.login',principal:'owner'});
     return {csrf_token:csrf,mfa_enabled:!!owner.mfa_enabled};
   });
   app.get('/auth/session',async(request)=>{
@@ -119,12 +158,12 @@ export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:Owne
     // Spent or replaced recovery codes must not survive a disable and re-enable cycle.
     hub.db.prepare('DELETE FROM recovery_code').run();
     hub.db.prepare('UPDATE owner SET mfa_enabled=0,totp_secret=NULL,last_totp_step=NULL WHERE id=1').run();
-    clearSessions(hub);hub.audit({action:'auth.mfa.disable',principal:'owner'});return {ok:true,reauthenticate:true,recovery_codes_invalidated:true};
+    clearSessions(hub);devices.clear();hub.audit({action:'auth.mfa.disable',principal:'owner'});return {ok:true,reauthenticate:true,recovery_codes_invalidated:true};
   });
   app.post('/auth/password',{preHandler:requireOwner,config:limited},async(request)=>{
     const body=z.object({password:z.string().max(1024),new_password:passwordSchema,totp:z.string().max(10).optional()}).strict().parse(request.body);
     if(!(await hub.verifyStepUp(body.password,body.totp)))throw httpError(401,'Step-up authentication failed');
-    hub.db.prepare('UPDATE owner SET password_hash=? WHERE id=1').run(await passwordHash(body.new_password));clearSessions(hub);hub.audit({action:'auth.password.change',principal:'owner'});return {ok:true,reauthenticate:true};
+    hub.db.prepare('UPDATE owner SET password_hash=? WHERE id=1').run(await passwordHash(body.new_password));clearSessions(hub);devices.clear();hub.audit({action:'auth.password.change',principal:'owner'});return {ok:true,reauthenticate:true};
   });
   app.post('/auth/recovery-codes',{preHandler:requireOwner,config:limited},async(request)=>{
     const body=z.object({password:z.string().max(1024),totp:z.string().max(10).optional()}).strict().parse(request.body);

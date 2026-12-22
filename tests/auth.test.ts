@@ -65,7 +65,13 @@ test('MFA login: second factors denied while disabled, TOTP steps single-use, re
   const {TOTP,Secret}=await import('otpauth');
   let ipSeq=0;
   const post=(url:string,payload:any,headers:any={})=>app.inject({method:'POST',url,payload,remoteAddress:`10.1.${++ipSeq&255}.${++ipSeq%255}`,headers:{host:'127.0.0.1:8080',...headers}});
-  const login=async(payload:any)=>post('/auth/session',{password:'Correct-horse.battery/staple-2026',...payload});
+  // The owner's browser keeps the device cookie from its first successful login, as a real browser would.
+  let device='';
+  const login=async(payload:any)=>{
+    const response=await post('/auth/session',{password:'Correct-horse.battery/staple-2026',...payload},device?{cookie:`hub_device=${device}`}:{});
+    const match=/hub_device=([^;,]+)/.exec(String(response.headers['set-cookie']??''));if(match)device=match[1]!;
+    return response;
+  };
   const failure=(response:any)=>{const body=response.json() as any;return response.statusCode===401&&body.mfa_required===true;};
   try{
     const claim=await post('/setup/claim',{setup_token:'setup-test-token',password:'Correct-horse.battery/staple-2026'});
@@ -156,6 +162,44 @@ test('turning two-step login off removes the recovery codes issued before it',as
     hub.db.prepare('UPDATE owner SET mfa_enabled=1, totp_secret=? WHERE id=1').run(hub.seal(secret32,'owner:totp'));
     const reused=await post('/auth/session',{password,recovery_code:codes[1]!});
     assert.equal(reused.statusCode,401,'a recovery code issued before MFA was turned off must not log in');
+  }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('login throttle refuses guessers without a trusted device, never locks out the owner browser, and lifts',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'hub-throttle-'));const key=randomBytes(32);
+  const config=loadConfig({HUB_DATA_DIR:dir});writeFileSync(config.bootstrapTokenFile,'setup-test-token',{mode:0o600});writeFileSync(config.masterKeyFile,key,{mode:0o600});
+  const hub=new Hub(':memory:',key,config);const app=await createApp(hub);
+  const password='Correct-horse.battery/staple-2026';let clock=Date.now();t.mock.method(Date,'now',()=>clock);
+  let seq=0;const from=(address:string,url:string,payload:any,headers:any={})=>app.inject({method:'POST',url,payload,remoteAddress:address,headers:{host:'127.0.0.1:8080',...headers}});
+  const guesser=(payload:any)=>from(`10.3.0.${++seq}`,'/auth/session',payload);
+  try{
+    assert.equal((await from('10.3.9.1','/setup/claim',{setup_token:'setup-test-token',password})).statusCode,201);
+    const owner=await from('10.3.9.1','/auth/session',{password});assert.equal(owner.statusCode,200);
+    const device=/hub_device=([^;,]+)/.exec(String(owner.headers['set-cookie']))?.[1];assert.ok(device,'a successful login must leave a device cookie');
+    for(let i=0;i<3;i++)assert.equal((await guesser({password:'Wrong-horse.battery/staple-2026'})).statusCode,401);
+    assert.equal((await guesser({password})).statusCode,429,'a guesser cannot log in while the lock runs, even with the right password');
+    assert.equal((await from('10.3.9.2','/auth/session',{password},{cookie:`hub_device=${device}`})).statusCode,200,'the owner browser is not refused by the lock');
+    // A trusted login does not clear the lock, so guessing cannot resume early.
+    assert.equal((await guesser({password:'Wrong-horse.battery/staple-2026'})).statusCode,429);
+    clock+=31_000;
+    assert.equal((await guesser({password})).statusCode,200,'the lock lifts after its wait');
+  }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('changing the owner password forgets trusted browsers',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'hub-throttle-reset-'));const key=randomBytes(32);
+  const config=loadConfig({HUB_DATA_DIR:dir});writeFileSync(config.bootstrapTokenFile,'setup-test-token',{mode:0o600});writeFileSync(config.masterKeyFile,key,{mode:0o600});
+  const hub=new Hub(':memory:',key,config);const app=await createApp(hub);
+  const password='Correct-horse.battery/staple-2026',changed='Changed-horse.battery/staple-2026';let clock=Date.now();t.mock.method(Date,'now',()=>clock);
+  let seq=0;const from=(url:string,payload:any,headers:any={})=>app.inject({method:'POST',url,payload,remoteAddress:`10.4.0.${++seq}`,headers:{host:'127.0.0.1:8080',...headers}});
+  try{
+    await from('/setup/claim',{setup_token:'setup-test-token',password});
+    const owner=await from('/auth/session',{password});const device=/hub_device=([^;,]+)/.exec(String(owner.headers['set-cookie']))?.[1]!;
+    const session=String(owner.headers['set-cookie']).split(';')[0]!;const csrf=owner.json().csrf_token;
+    assert.equal((await from('/auth/password',{password,new_password:changed},{cookie:session,'x-csrf-token':csrf})).statusCode,200);
+    for(let i=0;i<3;i++)assert.equal((await from('/auth/session',{password:'Wrong-horse.battery/staple-2026'})).statusCode,401);
+    assert.equal((await from('/auth/session',{password:changed},{cookie:`hub_device=${device}`})).statusCode,429,'an old device cookie no longer bypasses the lock');
+    clock+=31_000;assert.equal((await from('/auth/session',{password:changed})).statusCode,200);
   }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
 });
 

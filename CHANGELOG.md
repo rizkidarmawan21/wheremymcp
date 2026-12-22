@@ -3,6 +3,8 @@
 ## Unreleased — 0.1.0 candidate
 
 - Dashboard: a Guide page and an optional tour for new owners.
+- Owner login is throttled across all addresses. A browser that logged in earlier is not locked out by the throttle.
+- Two-step login setup and enabling it ask for the owner password; turning two-step login off deletes all recovery codes.
 - Stdio servers: the owner can register a command, with encrypted environment variables, and all agents share one process. Database schema 6.
 - New owner dashboard built with React and shadcn/ui: adding a server can enable its tools and grant the Default profile in one step, and the overview charts tool calls. Building from source now builds the dashboard too.
 - Write policy per server: the owner can let write tools of a trusted server run without per-call approval. Delete tools always need approval.
