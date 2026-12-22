@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 
 export interface HubConfig {
   dataDir: string; masterKeyFile: string; bootstrapTokenFile: string;
@@ -22,7 +22,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): HubConfig {
   if (!['127.0.0.1', '::1', 'localhost'].includes(host) && env.HUB_CONTAINER_MODE !== 'true' && !publicMode) {
     throw new Error('Direct installs must bind loopback; container binding requires HUB_CONTAINER_MODE=true');
   }
-  if (!publicMode && !['localhost','127.0.0.1','[::1]'].includes(url.hostname)) throw new Error('Local mode requires a loopback origin');
+  // Plain HTTP beyond this machine is only for a network that encrypts traffic itself, such as WireGuard.
+  const privateNetwork = env.HUB_PRIVATE_NETWORK === 'true';
+  if (privateNetwork && publicMode) throw new Error('HUB_PRIVATE_NETWORK cannot be combined with public mode');
+  if (!publicMode && !['localhost','127.0.0.1','[::1]'].includes(url.hostname) && !(privateNetwork && isPrivateAddress(url.hostname))) {
+    throw new Error('Local mode requires a loopback origin, or HUB_PRIVATE_NETWORK=true with a private IP address');
+  }
   if (publicMode && url.protocol !== 'https:') throw new Error('Public mode requires HTTPS');
   if (publicMode && trustedProxies.length === 0) throw new Error('Public mode requires explicit trusted proxies');
   return {
@@ -36,6 +41,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): HubConfig {
     auditRetentionDays: integer(env.HUB_AUDIT_RETENTION_DAYS, 30, 1, 365),
   };
 }
+
+const privateAddresses = new BlockList();
+for (const [address, prefix] of [['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['100.64.0.0', 10]] as const) privateAddresses.addSubnet(address, prefix);
+const isPrivateAddress = (hostname: string) => isIP(hostname) === 4 && privateAddresses.check(hostname);
 
 function integer(value: string | undefined, fallback: number, min: number, max: number): number {
   const n = value === undefined ? fallback : Number(value);

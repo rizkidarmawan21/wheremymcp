@@ -148,7 +148,7 @@ Existing installations created under the former UnifyMCP name must retain their 
 
 - Single owner and single replica. There is no multi-tenant or hosted control plane.
 - Agents connect through Streamable HTTP. Resources, prompts, legacy HTTP+SSE transport and resumable sessions are not implemented.
-- Stdio servers run with the rights of the gateway process, without a sandbox. The container image includes Node.js only, so commands such as `uvx` need a source install or your own image. See [stdio servers](docs/integrations.md#stdio-servers).
+- Stdio servers run with the rights of the gateway process, without a sandbox. The default container image has no `npx` or `uvx`. See [stdio servers](docs/integrations.md#stdio-servers).
 - Shell hooks are disabled. Imported skill content is not executed.
 - Skill publisher trust metadata and client-specific installation adapters are not implemented. Sync uses CLI preview and apply steps.
 - The dashboard lists backups but does not track successful restore drills.

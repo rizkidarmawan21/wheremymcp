@@ -40,6 +40,11 @@ test('schema is versioned, singleton owner enforced, empty default profile has n
 
 test('configuration refuses accidental public bind and insecure public origin', () => {
   assert.throws(() => loadConfig({ HUB_HOST: '0.0.0.0' }), /loopback|container/i);
+  const vpn = 'http://100.64.0.10:8787';
+  assert.throws(() => loadConfig({ HUB_ORIGIN: vpn }), /loopback/);
+  assert.equal(loadConfig({ HUB_ORIGIN: vpn, HUB_PRIVATE_NETWORK: 'true' }).origin, vpn);
+  for (const origin of ['http://8.8.8.8', 'http://100.128.0.1', 'http://hub.example.com']) assert.throws(() => loadConfig({ HUB_ORIGIN: origin, HUB_PRIVATE_NETWORK: 'true' }), /private IP/, origin);
+  assert.throws(() => loadConfig({ HUB_ORIGIN: 'https://hub.example.com', HUB_PUBLIC_MODE: 'true', HUB_TRUSTED_PROXIES: '10.0.0.1', HUB_PRIVATE_NETWORK: 'true' }), /cannot be combined/);
   assert.throws(() => loadConfig({ HUB_PUBLIC_MODE: 'true', HUB_ORIGIN: 'http://hub.example', HUB_TRUSTED_PROXIES: '127.0.0.1' }), /https/i);
   assert.throws(() => loadConfig({ HUB_PUBLIC_MODE: 'true', HUB_ORIGIN: 'https://hub.example' }), /prox/i);
   assert.equal(loadConfig({}).host, '127.0.0.1');

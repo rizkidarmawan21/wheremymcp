@@ -19,7 +19,7 @@ Under **MCP servers**, choose **By running a command (stdio)** and enter the com
 - All agents act as the same account on that server. Do not use a server that keeps state for one user or conversation.
 - The process runs with the rights of the gateway and without a sandbox. Read [SECURITY.md](../SECURITY.md#security-boundaries) first, and pin package versions, such as `package@1.2.3`.
 - Commands are not part of the exported configuration. Encrypted backups include them.
-- In the container, the file system is read-only except `/data` and a 64 MB `/tmp`, and only Node.js is installed. For `npx`, set `npm_config_cache=/tmp/npm`. Run the gateway from source, or build your own image, for commands that need more.
+- The default image has Node.js but neither npm nor npx. Build it with `--build-arg WITH_NPX=true` and mount a writable volume at `/home/node` to use `npx`, as `deploy/coolify` does. Run the gateway from source, or build your own image, for commands that need more, such as `uvx`.
 
 ## GitHub
 

@@ -1,0 +1,53 @@
+# Coolify: build pack Docker Compose, base directory /deploy/coolify. See docs/install/coolify.md.
+services:
+  init:
+    build:
+      context: ../..
+      args:
+        WITH_NPX: "true"
+    image: wheremymcp:coolify
+    user: "0:0"
+    entrypoint: ["/usr/local/bin/wheremymcp-init"]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - state:/data
+      - secrets:/secrets
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    restart: "no"
+  hub:
+    image: wheremymcp:coolify
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 768m
+    cpus: 1
+    environment:
+      HUB_ORIGIN: ${HUB_ORIGIN:?}
+      HUB_PRIVATE_NETWORK: "true"
+      # Only the VPN reaches the setup page, so the setup token may last a day.
+      HUB_BOOTSTRAP_TTL_MS: "86400000"
+    # Published on the VPN address only, never on the public interface.
+    ports:
+      - "${VPN_ADDRESS:?}:${VPN_PORT:-8787}:8080"
+    volumes:
+      - state:/data
+      - secrets:/secrets:ro
+      # Packages that npx downloads for stdio servers.
+      - home:/home/node
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    restart: unless-stopped
+    stop_grace_period: 30s
+volumes:
+  state:
+  secrets:
+  home:

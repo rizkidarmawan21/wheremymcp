@@ -43,7 +43,9 @@ export function SettingsPage() {
                 <CardDescription>
                   {diagnostics.public_mode
                     ? "Public: it expects HTTPS from your reverse proxy, and cannot check the proxy's certificate itself."
-                    : "Local: it answers over plain HTTP on this machine only. Do not expose its port directly."}
+                    : ["127.0.0.1", "localhost", "[::1]"].includes(new URL(diagnostics.origin).hostname)
+                      ? "Local: it answers over plain HTTP on this machine only. Do not expose its port directly."
+                      : "Private network: it answers over plain HTTP, so the network itself must encrypt traffic, as a WireGuard VPN does."}
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">

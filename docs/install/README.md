@@ -51,7 +51,7 @@ npm start
 
 Initialization creates a raw 32-byte key and a random token using exclusive mode-0600 file creation. Existing keys are preserved. Keep `.local/` outside version control; never include secret files in bug reports. For production, use a protected service environment and dedicated persistent directories rather than a checkout.
 
-Default bind is loopback. Relevant environment variables are `HUB_HOST`, `HUB_PORT`, `HUB_ORIGIN`, `HUB_DATA_DIR`, `HUB_MASTER_KEY_FILE`, `HUB_BOOTSTRAP_TOKEN_FILE`, `HUB_PUBLIC_MODE` and comma-separated IPs in `HUB_TRUSTED_PROXIES`. `HUB_CONTAINER_MODE=true` permits container binding but does not enable public access or skip origin checks.
+Default bind is loopback. Relevant environment variables are `HUB_HOST`, `HUB_PORT`, `HUB_ORIGIN`, `HUB_DATA_DIR`, `HUB_MASTER_KEY_FILE`, `HUB_BOOTSTRAP_TOKEN_FILE`, `HUB_PUBLIC_MODE`, `HUB_PRIVATE_NETWORK` (allows a private IPv4 origin over HTTP inside an encrypted VPN, see [Coolify behind a VPN](coolify.md)) and comma-separated IPs in `HUB_TRUSTED_PROXIES`. `HUB_CONTAINER_MODE=true` permits container binding but does not enable public access or skip origin checks.
 
 ## Kubernetes
 
