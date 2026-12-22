@@ -102,6 +102,14 @@ test('only the owner, with the password, can set a command',async t=>{
  await f.ok('DELETE',`upstreams/${server.id}`);await until(()=>!alive(now.pid),'Deleting must end the process');
 });
 
+test('wrong passwords for a command are limited, and other changes keep working',async t=>{
+ const f=await fixture(t),server=await f.add();
+ const attempt=async(method:string,path:string,password:string)=>(await f.send(method as any,path,{name:'x',...f.launch,password})).statusCode;
+ for(let i=0;i<8;i++)assert.equal(await attempt(i%2?'PATCH':'POST',i%2?`upstreams/${server.id}`:'upstreams','Wrong-password-123!'),403);
+ assert.equal(await attempt('POST','upstreams',password),429);assert.equal(await attempt('PATCH',`upstreams/${server.id}`,password),429);
+ assert.equal((await f.send('PATCH',`upstreams/${server.id}`,{name:'Renamed'})).statusCode,200);
+});
+
 test('the owner sees why a command fails, without its secrets',async t=>{
  const f=await fixture(t);
  const missing=await f.add({name:'Missing',command:'no-such-command-here'}),none=await f.send('POST',`upstreams/${missing.id}/refresh`);

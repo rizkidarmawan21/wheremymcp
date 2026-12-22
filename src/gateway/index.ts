@@ -84,10 +84,15 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   const launch=launchOf(u);return {...row,allowed_private_ips,launch:isDelegated(req)?{command:launch.command}:{command:launch.command,args:launch.args,env:Object.keys(launch.env)}};
  };
  const sameBinding=(a:Upstream,b:Upstream)=>a.url===b.url&&a.connection_id===b.connection_id&&a.allowed_private_ips===b.allowed_private_ips&&(a.launch??null)===(b.launch??null);
+ const launchDenials:number[]=[];
  // A command runs with the rights of the gateway, so only the owner may set one, and only with the password again.
  async function ownerLaunch(req:FastifyRequest,b:Record<string,unknown>,old?:Launch):Promise<Launch>{
   if(isDelegated(req))fail('owner_required_for_command',403);
-  await verifyOwnerStepUp(hub,req,{password:typeof b.password==='string'?b.password:undefined,totp:typeof b.totp==='string'?b.totp:undefined});
+  // The route also serves requests without a password, so failed ones are limited here, as on other password routes.
+  const now=Date.now();while(launchDenials[0]!==undefined&&launchDenials[0]<=now-60_000)launchDenials.shift();
+  if(launchDenials.length>=8)fail('too_many_password_attempts',429);
+  try{await verifyOwnerStepUp(hub,req,{password:typeof b.password==='string'?b.password:undefined,totp:typeof b.totp==='string'?b.totp:undefined});}
+  catch(error){launchDenials.push(now);throw error;}
   let env=b.env??old?.env??{};
   // On an edit, null keeps the stored value of a variable.
   if(old&&env&&typeof env==='object'&&!Array.isArray(env))env=Object.fromEntries(Object.entries(env).map(([name,value])=>[name,value===null&&Object.hasOwn(old.env,name)?old.env[name]:value]));

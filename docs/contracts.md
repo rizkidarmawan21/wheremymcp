@@ -61,7 +61,7 @@ Database tables are defined in `src/core.ts`. All opaque IDs are UUID strings un
 ## Gateway dashboard contracts
 
 - `GET /api/v1/upstreams` returns `{upstreams}`.
-- `POST /api/v1/upstreams` body `{name,url,connection_id?,allowed_private_ips?:[],timeout_ms?}` or, for a stdio server, `{name,command,args?:[],env?:{},timeout_ms?,password,totp?}` returns `{upstream}`. `launch` in a response lists the names of the variables, never their values. `PATCH` accepts the same launch fields; an `env` value of `null` keeps the stored one. A changed launch needs the password, pauses the server and resets `write_policy`. Delegated management calls cannot set a launch.
+- `POST /api/v1/upstreams` body `{name,url,connection_id?,allowed_private_ips?:[],timeout_ms?}` or, for a stdio server, `{name,command,args?:[],env?:{},timeout_ms?,password,totp?}` returns `{upstream}`. `launch` in a response lists the names of the variables, never their values. `PATCH` accepts the same launch fields; an `env` value of `null` keeps the stored one. Eight wrong passwords in a minute block launch changes (`429`) until the minute has passed. A changed launch needs the password, pauses the server and resets `write_policy`. Delegated management calls cannot set a launch.
 - `POST /api/v1/upstreams/:id/refresh`; `POST /api/v1/upstreams/:id/approve`; `POST /api/v1/upstreams/:id/disable`.
 - `GET /api/v1/tools` returns `{tools}` including parsed input_schema/annotations.
 - `POST /api/v1/tools/:id/approve` body `{risk:'read'|'write'|'delete',enabled:true|false}`.
