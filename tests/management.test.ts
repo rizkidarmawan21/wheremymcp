@@ -48,6 +48,7 @@ test('delegated management cannot lower a tool risk, bind a stored credential el
  value(await manager.callTool({name:'server_auto_approve',arguments:{id:server.id,trust_server:true}}));
  const write=value(await manager.callTool({name:'tools_list',arguments:{server_id:server.id,search:'write_project'}})).items[0];
  assert.equal((await manager.callTool({name:'tool_approve',arguments:{id:write.id,risk:'read',enabled:true}})).isError,true,'a delegated approval must not lower risk');
+ const moved=await manager.callTool({name:'server_update',arguments:{id:server.id,url:`http://127.0.0.1:${port}/elsewhere`}});assert.equal(moved.isError,true,'a delegated URL change must not move a server with a private exception');assert.match(JSON.stringify(moved),/owner_required_for_url_with_private_exception/);
  assert.equal(f.hub.db.prepare('SELECT risk FROM tool WHERE id=?').get(write.id)?.['risk'],'write');
  value(await manager.callTool({name:'tool_approve',arguments:{id:write.id,risk:'delete',enabled:true}}));
  assert.equal((await manager.callTool({name:'server_auto_approve',arguments:{id:server.id,trust_server:true}})).isError,true,'a delegated auto-approve must not lower a tool risk');
@@ -82,8 +83,9 @@ test('management creates a server, bulk grants access and issues a working agent
  for(const [name,args] of [['server_auto_approve',{id:server.id,trust_server:true,allow_writes:true}],['server_update',{id:server.id,write_policy:'allow'}]] as const)assert.equal((await manager.callTool({name,arguments:args})).isError,true);
  assert.equal((await f.owner('PATCH',`/api/v1/upstreams/${server.id}`,{write_policy:'allow'})).json().upstream.write_policy,'allow');
  value(await manager.callTool({name:'server_update',arguments:{id:server.id,name:'Managed MCP renamed'}}));assert.equal(f.hub.db.prepare('SELECT write_policy FROM upstream').pluck().get(),'allow');
- value(await manager.callTool({name:'server_update',arguments:{id:server.id,url:server.url+'/'}}));assert.equal(f.hub.db.prepare('SELECT write_policy FROM upstream').pluck().get(),'approve','A delegated endpoint change must not inherit owner trust');
- value(await manager.callTool({name:'server_update',arguments:{id:server.id,url:server.url}}));value(await manager.callTool({name:'server_auto_approve',arguments:{id:server.id,trust_server:true}}));
+ assert.equal((await manager.callTool({name:'server_update',arguments:{id:server.id,url:server.url+'/'}})).isError,true,'A delegated endpoint change must not move a server with a private exception');assert.equal(f.hub.db.prepare('SELECT write_policy FROM upstream').pluck().get(),'allow');
+ assert.equal((await f.owner('PATCH',`/api/v1/upstreams/${server.id}`,{url:server.url+'/'})).json().upstream.write_policy,'approve','An owner endpoint change must not inherit owner trust');
+ assert.equal((await f.owner('PATCH',`/api/v1/upstreams/${server.id}`,{url:server.url})).statusCode,200);value(await manager.callTool({name:'server_auto_approve',arguments:{id:server.id,trust_server:true}}));
  const tools=value(await manager.callTool({name:'tools_list',arguments:{server_id:server.id,limit:1}}));assert.equal(tools.items.length,1);assert.equal(tools.total,2);assert.equal(tools.next_offset,1);
  const secondPage=value(await manager.callTool({name:'tools_list',arguments:{server_id:server.id,offset:1,limit:1,include_metadata:true}}));assert.equal(secondPage.items.length,1);assert.equal(secondPage.next_offset,null);assert.notEqual(secondPage.items[0].id,tools.items[0].id);assert.equal(typeof secondPage.items[0].input_schema,'object');
  const filtered=value(await manager.callTool({name:'tools_list',arguments:{search:'READ_PROJECT',limit:1}}));assert.equal(filtered.total,1);assert.equal(filtered.items[0].name,'read_project');assert.equal('input_schema' in filtered.items[0],false);

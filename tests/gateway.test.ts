@@ -6,7 +6,7 @@ import Database from 'better-sqlite3';
 import {Server,createMcpHandler,ProtocolError} from '@modelcontextprotocol/server';
 import {toNodeHandler} from '@modelcontextprotocol/node';
 import {Client,StreamableHTTPClientTransport} from '@modelcontextprotocol/client';
-import {registerGateway,classifyRisk,compileSchema} from '../src/gateway/index.js';
+import {registerGateway,classifyRisk,compileSchema,compiledSchemaEntries} from '../src/gateway/index.js';
 import {gatewayToolName} from '../src/names.js';
 
 test('a tool schema compiles to one reused validator, so repeated calls do not grow Ajv memory',()=>{
@@ -137,15 +137,51 @@ test('gateway routes integrate with the production Hub schema, client auth and a
 test('a live refresh replaces metadata an imported file supplied, and drops the file risk and grants',async t=>{
  const f=await fixture(t);const upstream=await f.add();const tool=(await f.api('GET','/api/v1/tools')).tools[0];
  const live=f.db.prepare('SELECT description,annotations FROM tool WHERE id=?').get(tool.id) as {description:string;annotations:string};
- // An import can carry the live fingerprint with other text, annotations and a read risk.
+ // An imported file can hold metadata that differs from the live server, with a read risk.
  f.db.prepare("UPDATE tool SET description='Edited imported description',annotations=?,risk='read',enabled=0,approved_fingerprint=NULL WHERE id=?").run(JSON.stringify({readOnlyHint:true}),tool.id);
- f.db.prepare('INSERT INTO profile_grant VALUES(?,?,NULL,?)').run('profile',tool.id,'read');f.settings.set('import_requires_refresh:'+upstream.id,'true');
+ f.db.prepare('INSERT INTO profile_grant VALUES(?,?,NULL,?)').run('profile',tool.id,'read');f.settings.set('import_requires_refresh:'+upstream.id,'true');f.settings.set('import_pending:'+upstream.id,'true');
  await f.api('POST',`/api/v1/upstreams/${upstream.id}/refresh`);
  const after=f.db.prepare('SELECT description,annotations,risk,enabled FROM tool WHERE id=?').get(tool.id) as {description:string;annotations:string;risk:string;enabled:number};
  assert.equal(after.description,live.description);assert.equal(after.annotations,live.annotations);
  assert.equal(after.risk,'unreviewed','the file-chosen risk must not survive the live refresh');assert.equal(after.enabled,0);
  assert.equal(f.db.prepare('SELECT count(*) FROM profile_grant WHERE tool_id=?').pluck().get(tool.id),0);
  assert.notEqual(f.settings.get('import_requires_refresh:'+upstream.id),'true');
+});
+
+test('the validator cache stays bounded when many distinct schemas are compiled',()=>{
+ for(let i=0;i<600;i++)compileSchema({type:'object',properties:{[`p${i}`]:{type:'string'}}});
+ assert.ok(compiledSchemaEntries()<=512,`validator entries ${compiledSchemaEntries()} must stay bounded`);
+});
+
+test('a server edit that is not an import keeps the reviewed risk and grants through a live refresh',async t=>{
+ const f=await fixture(t);const upstream=await f.add();const tool=(await f.api('GET','/api/v1/tools')).tools[0];
+ await f.api('POST',`/api/v1/tools/${tool.id}/approve`,{risk:'write',enabled:true});f.db.prepare('INSERT INTO profile_grant VALUES(?,?,NULL,?)').run('profile',tool.id,'write');
+ f.settings.set('import_requires_refresh:'+upstream.id,'true');
+ await f.api('POST',`/api/v1/upstreams/${upstream.id}/refresh`);
+ assert.equal(f.db.prepare('SELECT risk FROM tool WHERE id=?').pluck().get(tool.id),'write');
+ assert.equal(f.db.prepare('SELECT count(*) FROM profile_grant WHERE tool_id=?').pluck().get(tool.id),1);
+ assert.notEqual(f.settings.get('import_requires_refresh:'+upstream.id),'true');
+});
+
+test('an imported file loses its risk and grants on the first live refresh even when the metadata matches',async t=>{
+ const f=await fixture(t);const upstream=await f.add();const tool=(await f.api('GET','/api/v1/tools')).tools[0];
+ f.db.prepare("UPDATE tool SET risk='read',enabled=0,approved_fingerprint=NULL WHERE id=?").run(tool.id);
+ f.db.prepare('INSERT INTO profile_grant VALUES(?,?,NULL,?)').run('profile',tool.id,'read');
+ f.settings.set('import_requires_refresh:'+upstream.id,'true');f.settings.set('import_pending:'+upstream.id,'true');
+ await f.api('POST',`/api/v1/upstreams/${upstream.id}/refresh`);
+ assert.equal(f.db.prepare('SELECT risk FROM tool WHERE id=?').pluck().get(tool.id),'unreviewed');
+ assert.equal(f.db.prepare('SELECT count(*) FROM profile_grant WHERE tool_id=?').pluck().get(tool.id),0);
+});
+
+test('a tool that an imported file lists but the live server no longer has loses its file fingerprint, risk and grants',async t=>{
+ const f=await fixture(t);const upstream=await f.add();
+ f.db.prepare("INSERT INTO tool(id,upstream_id,name,gateway_name,description,input_schema,annotations,fingerprint,approved_fingerprint,risk,enabled) VALUES(?,?,?,?,?,?,?,?,NULL,?,0)").run('gone',upstream.id,'gone','gone','','{}','{}','file-fingerprint','read');
+ f.db.prepare('INSERT INTO profile_grant VALUES(?,?,NULL,?)').run('profile','gone','read');
+ f.settings.set('import_requires_refresh:'+upstream.id,'true');f.settings.set('import_pending:'+upstream.id,'true');
+ await f.api('POST',`/api/v1/upstreams/${upstream.id}/refresh`);
+ const after=f.db.prepare("SELECT risk,fingerprint,enabled FROM tool WHERE id='gone'").get() as {risk:string;fingerprint:string;enabled:number};
+ assert.deepEqual({...after},{risk:'unreviewed',fingerprint:'',enabled:0});
+ assert.equal(f.db.prepare("SELECT count(*) FROM profile_grant WHERE tool_id='gone'").pluck().get(),0);
 });
 
 test('imported upstreams cannot approve or execute until successful live rediscovery',async t=>{

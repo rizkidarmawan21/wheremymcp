@@ -18,8 +18,12 @@ type ToolRow={id:string;upstream_id:string;name:string;gateway_name:string;descr
 type NativeHub=Hub & {nativeTools?:(connectionId:string)=>Promise<Tool[]>;nativeCall?:(connectionId:string,name:string,args:Record<string,unknown>,signal?:AbortSignal)=>Promise<CallToolResult>};
 function cancellable<T>(promise:Promise<T>,signal:AbortSignal):Promise<T>{signal.throwIfAborted();return new Promise((resolve,reject)=>{const abort=()=>reject(new Error('upstream_cancelled'));signal.addEventListener('abort',abort,{once:true});promise.then(resolve,reject).finally(()=>signal.removeEventListener('abort',abort));});}
 type ClientRow={id:string;profile_id:string;status:string;expires_at:number|null};
-const ajv=new Ajv({allErrors:false,strict:false,validateFormats:false,ownProperties:true,addUsedSchema:false});
-const ajv2020=new Ajv2020({allErrors:false,strict:false,validateFormats:false,ownProperties:true,addUsedSchema:false});
+let ajv:Ajv,ajv2020:Ajv2020;
+function newValidators(){
+ ajv=new Ajv({allErrors:false,strict:false,validateFormats:false,ownProperties:true,addUsedSchema:false});
+ ajv2020=new Ajv2020({allErrors:false,strict:false,validateFormats:false,ownProperties:true,addUsedSchema:false});
+}
+newValidators();
 function schemaValidator(schema:Record<string,unknown>){return typeof schema.$schema==='string'&&/^https:\/\/json-schema\.org\/draft\/2020-12\/schema#?$/.test(schema.$schema)?ajv2020:ajv;}
 // Ajv keeps every schema object it compiles, so compiling a fresh parse per call would grow memory without bound.
 // Validators are reused by schema text instead, with a small bound.
@@ -29,8 +33,11 @@ function sameMetadata(row:ToolRow,metadata:{description:string;input_schema:unkn
 }
 export function compileSchema(schema:Record<string,unknown>):ValidateFunction{
  const key=JSON.stringify(schema),cached=compiledSchemas.get(key);if(cached)return cached;
- const validate=schemaValidator(schema).compile(schema);if(compiledSchemas.size>=256)compiledSchemas.clear();compiledSchemas.set(key,validate);return validate;
+ if(compiledSchemas.size>=256){compiledSchemas.clear();newValidators();}
+ const validate=schemaValidator(schema).compile(schema);compiledSchemas.set(key,validate);return validate;
 }
+// Entries held by the map and by both Ajv instances, for tests of the bound.
+export function compiledSchemaEntries():number{return compiledSchemas.size+(ajv as unknown as {_cache:Map<unknown,unknown>})._cache.size+(ajv2020 as unknown as {_cache:Map<unknown,unknown>})._cache.size;}
 const maxTools=256;
 function safeSchema(schema:unknown):void {
  let nodes=0;
@@ -182,15 +189,20 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
    hub.db.transaction(()=>{
     const existing=hub.db.prepare('SELECT * FROM tool WHERE upstream_id=?').all(u.id) as ToolRow[];
     // An imported file supplies metadata and risk that the owner never reviewed against the live server.
-    const imported=hub.setting('import_requires_refresh:'+u.id)==='true';
+    const imported=hub.setting('import_pending:'+u.id)==='true';
     for(const {tool,metadata,fingerprint}of validated){
      const old=existing.find(t=>t.name===tool.name);
      if(!old){const id=randomUUID();const gatewayName=gatewayToolName(u.id,current.name,tool.name,name=>!!hub.db.prepare('SELECT 1 FROM tool WHERE gateway_name=?').get(name));hub.db.prepare('INSERT INTO tool(id,upstream_id,name,gateway_name,description,input_schema,annotations,fingerprint,approved_fingerprint,risk,enabled) VALUES(?,?,?,?,?,?,?,?,NULL,?,0)').run(id,u.id,tool.name,gatewayName,metadata.description,JSON.stringify(metadata.input_schema),JSON.stringify(metadata.annotations),fingerprint,'unreviewed');}
      else if(old.fingerprint!==fingerprint||(imported&&!sameMetadata(old,metadata))){const previous=old.approved_fingerprint===old.fingerprint?JSON.stringify({description:old.description,input_schema:JSON.parse(old.input_schema),annotations:JSON.parse(old.annotations),fingerprint:old.fingerprint}):old.previous_metadata;hub.db.prepare('UPDATE tool SET description=?,input_schema=?,annotations=?,fingerprint=?,enabled=0,previous_metadata=? WHERE id=?').run(metadata.description,JSON.stringify(metadata.input_schema),JSON.stringify(metadata.annotations),fingerprint,previous,old.id);audit('tool.drift',old.id,'quarantined','metadata_changed');
-      if(imported){hub.db.prepare("UPDATE tool SET risk='unreviewed',approved_fingerprint=NULL WHERE id=?").run(old.id);hub.db.prepare('DELETE FROM profile_grant WHERE tool_id=?').run(old.id);}}
+      }
+     // Whatever an imported file chose (risk, grants) is dropped on the first live refresh, even when the metadata matches.
+     if(old&&imported){hub.db.prepare("UPDATE tool SET risk='unreviewed',approved_fingerprint=NULL,enabled=0 WHERE id=?").run(old.id);hub.db.prepare('DELETE FROM profile_grant WHERE tool_id=?').run(old.id);}
     }
-    for(const old of existing)if(!seen.has(old.name))hub.db.prepare('UPDATE tool SET enabled=0,approved_fingerprint=NULL WHERE id=?').run(old.id);
-    hub.setSetting('import_requires_refresh:'+u.id,'false');breakers.delete(u.id);if(u.status==='error')hub.db.prepare("UPDATE upstream SET status='pending_review' WHERE id=?").run(u.id);
+    for(const old of existing)if(!seen.has(old.name)){
+     if(imported){hub.db.prepare("UPDATE tool SET risk='unreviewed',fingerprint='',approved_fingerprint=NULL,enabled=0 WHERE id=?").run(old.id);hub.db.prepare('DELETE FROM profile_grant WHERE tool_id=?').run(old.id);}
+     else hub.db.prepare('UPDATE tool SET enabled=0,approved_fingerprint=NULL WHERE id=?').run(old.id);
+    }
+    hub.setSetting('import_requires_refresh:'+u.id,'false');hub.setSetting('import_pending:'+u.id,'false');breakers.delete(u.id);if(u.status==='error')hub.db.prepare("UPDATE upstream SET status='pending_review' WHERE id=?").run(u.id);
    })();audit('upstream.refresh',u.id);return {tools_count:tools.length,names:tools.map(tool=>tool.name)};
   }catch(error){const status=(error as {statusCode?:number}).statusCode;
    // An outage or rejected account must not take a working server out of service; bad metadata still does.
@@ -255,6 +267,8 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   const timeout=Number(b.timeout_ms??u.timeout_ms);if(!Number.isInteger(timeout)||timeout<100||timeout>60_000)fail('invalid_timeout');
   const urlChanged=url!==u.url,allowedChanged=JSON.stringify(allowed)!==JSON.stringify(JSON.parse(u.allowed_private_ips||'[]'));
   if(allowedChanged&&isDelegated(req))fail('owner_required_for_private_exception',403);
+  // A delegated URL change keeps the exact-IP exceptions, so it could reach another loopback port or path.
+  if(urlChanged&&isDelegated(req)&&allowed.length)fail('owner_required_for_url_with_private_exception',403);
   if(u.url.startsWith('native://')?(urlChanged||allowedChanged||connectionChanged):false)fail('native_server_binding_is_fixed');
   if(isStdio(u.url)&&(urlChanged||allowedChanged||connectionChanged))fail('command_server_has_no_url');
   if(urlChanged||allowedChanged)try{await validateTarget(url,allowed as string[]);}catch{fail('invalid_or_blocked_target');}
@@ -276,7 +290,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
  app.delete('/api/v1/upstreams/:id',{preHandler:requireOwner},async req=>{
   const u=getUpstream(identifier(req));
   hub.db.prepare('DELETE FROM upstream WHERE id=?').run(u.id);
-  hub.db.prepare('DELETE FROM settings WHERE key=?').run(`import_requires_refresh:${u.id}`);
+  hub.db.prepare('DELETE FROM settings WHERE key IN (?,?)').run(`import_requires_refresh:${u.id}`,`import_pending:${u.id}`);
   breakers.delete(u.id);audit('upstream.delete',u.id);return {deleted:true};
  });
  app.get('/api/v1/tools',{preHandler:requireOwner},async req=>{
@@ -294,7 +308,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
  app.post('/api/v1/tools/:id/approve',{preHandler:requireOwner},async req=>{const tool=getTool(identifier(req));if(hub.setting('import_requires_refresh:'+tool.upstream_id)==='true')fail('live_refresh_required',403);const b=body(req);if(!['read','write','delete'].includes(String(b.risk))||typeof b.enabled!=='boolean')fail('invalid_tool_approval');
   const order:string[]=['read','write','delete'];if(isDelegated(req)&&order.indexOf(String(b.risk))<Math.max(order.indexOf(tool.risk),order.indexOf(classifyRisk(tool.name,JSON.parse(tool.annotations)))))fail('owner_required_for_lower_risk',403);
   hub.db.prepare('UPDATE tool SET risk=?,enabled=?,approved_fingerprint=fingerprint,previous_metadata=NULL WHERE id=?').run(b.risk,b.enabled?1:0,tool.id);hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);audit('tool.approve',tool.id);return {tool:parseTool(getTool(tool.id))};});
- app.post('/api/v1/approvals',{preHandler:requireOwner},async req=>{const b=body(req);if(typeof b.client_id!=='string'||typeof b.tool_id!=='string'||!b.arguments||typeof b.arguments!=='object'||Array.isArray(b.arguments))fail('invalid_approval');const tool=getTool(b.tool_id);const c=hub.db.prepare('SELECT * FROM client WHERE id=?').get(b.client_id) as ClientRow|undefined;if(!c)fail('invalid_client');const u=authorization(c,tool);if(!needsApproval(tool.risk,u))fail('approval_not_required');const schema=JSON.parse(tool.input_schema);if(!schemaValidator(schema).compile(schema)(b.arguments))fail('invalid_arguments');const ttl=Number(b.ttl_seconds??120);if(!Number.isInteger(ttl)||ttl<1||ttl>300)fail('invalid_approval_ttl');const id=randomUUID();hub.db.prepare('INSERT INTO approval VALUES(?,?,?,?,?,NULL)').run(id,c.id,tool.id,argumentHash(b.arguments),Date.now()+ttl*1000);audit('approval.create',id);return {approval_id:id};});
+ app.post('/api/v1/approvals',{preHandler:requireOwner},async req=>{const b=body(req);if(typeof b.client_id!=='string'||typeof b.tool_id!=='string'||!b.arguments||typeof b.arguments!=='object'||Array.isArray(b.arguments))fail('invalid_approval');const tool=getTool(b.tool_id);const c=hub.db.prepare('SELECT * FROM client WHERE id=?').get(b.client_id) as ClientRow|undefined;if(!c)fail('invalid_client');const u=authorization(c,tool);if(!needsApproval(tool.risk,u))fail('approval_not_required');const schema=JSON.parse(tool.input_schema);if(!compileSchema(schema)(b.arguments))fail('invalid_arguments');const ttl=Number(b.ttl_seconds??120);if(!Number.isInteger(ttl)||ttl<1||ttl>300)fail('invalid_approval_ttl');const id=randomUUID();hub.db.prepare('INSERT INTO approval VALUES(?,?,?,?,?,NULL)').run(id,c.id,tool.id,argumentHash(b.arguments),Date.now()+ttl*1000);audit('approval.create',id);return {approval_id:id};});
 
  async function invoke(req:FastifyRequest,name:string,args:Record<string,unknown>,approval:unknown,cancel:AbortSignal):Promise<CallToolResult>{
   const start=Date.now();let principal='client',resource='unknown';let release:(()=>void)|undefined,timer:NodeJS.Timeout|undefined;
