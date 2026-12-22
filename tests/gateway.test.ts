@@ -134,6 +134,20 @@ test('gateway routes integrate with the production Hub schema, client auth and a
  assert.ok((hub.db.prepare('SELECT COUNT(*) AS n FROM audit_event').get() as any).n>=4);
 });
 
+test('a live refresh replaces metadata an imported file supplied, and drops the file risk and grants',async t=>{
+ const f=await fixture(t);const upstream=await f.add();const tool=(await f.api('GET','/api/v1/tools')).tools[0];
+ const live=f.db.prepare('SELECT description,annotations FROM tool WHERE id=?').get(tool.id) as {description:string;annotations:string};
+ // An import can carry the live fingerprint with forged text, annotations and a read risk.
+ f.db.prepare("UPDATE tool SET description='Forged read-only description',annotations=?,risk='read',enabled=0,approved_fingerprint=NULL WHERE id=?").run(JSON.stringify({readOnlyHint:true}),tool.id);
+ f.db.prepare('INSERT INTO profile_grant VALUES(?,?,NULL,?)').run('profile',tool.id,'read');f.settings.set('import_requires_refresh:'+upstream.id,'true');
+ await f.api('POST',`/api/v1/upstreams/${upstream.id}/refresh`);
+ const after=f.db.prepare('SELECT description,annotations,risk,enabled FROM tool WHERE id=?').get(tool.id) as {description:string;annotations:string;risk:string;enabled:number};
+ assert.equal(after.description,live.description);assert.equal(after.annotations,live.annotations);
+ assert.equal(after.risk,'unreviewed','the file-chosen risk must not survive the live refresh');assert.equal(after.enabled,0);
+ assert.equal(f.db.prepare('SELECT count(*) FROM profile_grant WHERE tool_id=?').pluck().get(tool.id),0);
+ assert.notEqual(f.settings.get('import_requires_refresh:'+upstream.id),'true');
+});
+
 test('imported upstreams cannot approve or execute until successful live rediscovery',async t=>{
  const f=await fixture(t);const upstream=await f.add();const tool=(await f.api('GET','/api/v1/tools')).tools[0];await f.api('POST',`/api/v1/tools/${tool.id}/approve`,{risk:'read',enabled:true});f.db.prepare('INSERT INTO profile_grant VALUES(?,?,NULL,?)').run('profile',tool.id,'read');
  const c=await f.client();f.settings.set('import_requires_refresh:'+upstream.id,'true');assert.equal((await c.listTools()).tools.length,0);

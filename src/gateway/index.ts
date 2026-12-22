@@ -24,6 +24,9 @@ function schemaValidator(schema:Record<string,unknown>){return typeof schema.$sc
 // Ajv keeps every schema object it compiles, so compiling a fresh parse per call would grow memory without bound.
 // Validators are reused by schema text instead, with a small bound.
 const compiledSchemas=new Map<string,ValidateFunction>();
+function sameMetadata(row:ToolRow,metadata:{description:string;input_schema:unknown;annotations:unknown}):boolean{
+ return row.description===metadata.description&&row.input_schema===JSON.stringify(metadata.input_schema)&&row.annotations===JSON.stringify(metadata.annotations);
+}
 export function compileSchema(schema:Record<string,unknown>):ValidateFunction{
  const key=JSON.stringify(schema),cached=compiledSchemas.get(key);if(cached)return cached;
  const validate=schemaValidator(schema).compile(schema);if(compiledSchemas.size>=256)compiledSchemas.clear();compiledSchemas.set(key,validate);return validate;
@@ -178,10 +181,13 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
    if(!sameBinding(current,u))fail('upstream_changed_during_discovery',409);
    hub.db.transaction(()=>{
     const existing=hub.db.prepare('SELECT * FROM tool WHERE upstream_id=?').all(u.id) as ToolRow[];
+    // An imported file supplies metadata and risk that the owner never reviewed against the live server.
+    const imported=hub.setting('import_requires_refresh:'+u.id)==='true';
     for(const {tool,metadata,fingerprint}of validated){
      const old=existing.find(t=>t.name===tool.name);
      if(!old){const id=randomUUID();const gatewayName=gatewayToolName(u.id,current.name,tool.name,name=>!!hub.db.prepare('SELECT 1 FROM tool WHERE gateway_name=?').get(name));hub.db.prepare('INSERT INTO tool(id,upstream_id,name,gateway_name,description,input_schema,annotations,fingerprint,approved_fingerprint,risk,enabled) VALUES(?,?,?,?,?,?,?,?,NULL,?,0)').run(id,u.id,tool.name,gatewayName,metadata.description,JSON.stringify(metadata.input_schema),JSON.stringify(metadata.annotations),fingerprint,'unreviewed');}
-     else if(old.fingerprint!==fingerprint){const previous=old.approved_fingerprint===old.fingerprint?JSON.stringify({description:old.description,input_schema:JSON.parse(old.input_schema),annotations:JSON.parse(old.annotations),fingerprint:old.fingerprint}):old.previous_metadata;hub.db.prepare('UPDATE tool SET description=?,input_schema=?,annotations=?,fingerprint=?,enabled=0,previous_metadata=? WHERE id=?').run(metadata.description,JSON.stringify(metadata.input_schema),JSON.stringify(metadata.annotations),fingerprint,previous,old.id);audit('tool.drift',old.id,'quarantined','metadata_changed');}
+     else if(old.fingerprint!==fingerprint||(imported&&!sameMetadata(old,metadata))){const previous=old.approved_fingerprint===old.fingerprint?JSON.stringify({description:old.description,input_schema:JSON.parse(old.input_schema),annotations:JSON.parse(old.annotations),fingerprint:old.fingerprint}):old.previous_metadata;hub.db.prepare('UPDATE tool SET description=?,input_schema=?,annotations=?,fingerprint=?,enabled=0,previous_metadata=? WHERE id=?').run(metadata.description,JSON.stringify(metadata.input_schema),JSON.stringify(metadata.annotations),fingerprint,previous,old.id);audit('tool.drift',old.id,'quarantined','metadata_changed');
+      if(imported){hub.db.prepare("UPDATE tool SET risk='unreviewed',approved_fingerprint=NULL WHERE id=?").run(old.id);hub.db.prepare('DELETE FROM profile_grant WHERE tool_id=?').run(old.id);}}
     }
     for(const old of existing)if(!seen.has(old.name))hub.db.prepare('UPDATE tool SET enabled=0,approved_fingerprint=NULL WHERE id=?').run(old.id);
     hub.setSetting('import_requires_refresh:'+u.id,'false');breakers.delete(u.id);if(u.status==='error')hub.db.prepare("UPDATE upstream SET status='pending_review' WHERE id=?").run(u.id);
