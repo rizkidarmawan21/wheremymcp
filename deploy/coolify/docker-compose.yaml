@@ -12,6 +12,9 @@ services:
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
     security_opt: ["no-new-privileges:true"]
+    # Coolify passes HUB_ORIGIN to every service, and init checks it too.
+    environment:
+      HUB_PRIVATE_NETWORK: "true"
     volumes:
       - state:/data
       - secrets:/secrets
