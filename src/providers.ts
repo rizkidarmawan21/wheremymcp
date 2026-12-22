@@ -158,11 +158,14 @@ export async function registerProviders(app:FastifyInstance,hub:Hub,guard:OwnerG
   if(config.allowed_origin){const u=new URL(config.allowed_origin);if(u.origin!==config.allowed_origin||u.username||u.password||u.protocol!=='https:')throw httpError(400,'Credential allowed_origin must be an exact HTTPS origin');}
   if(row.provider==='api_key'&&!config.header_name)throw httpError(400,'API key connection requires header_name');
   if(row.provider==='remote_oauth'&&(!config.client_id||!config.issuer||!config.resource||!config.allowed_origin))throw httpError(400,'Remote OAuth requires client_id, issuer, resource and allowed_origin');
-  const credential:Credential=row.credential?JSON.parse(hub.open(row.credential,`connection:${id}`)):{};
+  const previous=JSON.parse(row.config);
+  // Tokens and the client secret belong to the issuer and client they were issued for. Changing any of them starts over.
+  const bindingChanged=row.provider==='remote_oauth'&&['issuer','client_id','resource','allowed_origin'].some(key=>previous[key]!==config[key]);
+  const credential:Credential=row.credential&&!bindingChanged?JSON.parse(hub.open(row.credential,`connection:${id}`)):{};
   if(body.secret){if(config.client_id)credential.client_secret=body.secret;else{credential.secret=body.secret;delete credential.expires_at;}}
   const scopes=body.scopes?JSON.stringify(body.scopes):row.scopes,identity=body.identity??row.identity;
-  const status=body.secret?(config.client_id?'not_configured':'connected'):(config.client_id&&!JSON.parse(row.config).client_id?'not_configured':row.status);
-  hub.db.transaction(()=>{hub.db.prepare('UPDATE connection SET alias=?,identity=?,scopes=?,config=?,credential=?,status=? WHERE id=?').run(body.alias||row.alias,identity,scopes,JSON.stringify(config),body.secret?hub.seal(JSON.stringify(credential),`connection:${id}`):row.credential,status,id);hub.db.prepare('DELETE FROM oauth_state WHERE connection_id=?').run(id);})();
+  const status=bindingChanged?'not_configured':body.secret?(config.client_id?'not_configured':'connected'):(config.client_id&&!previous.client_id?'not_configured':row.status);
+  hub.db.transaction(()=>{hub.db.prepare('UPDATE connection SET alias=?,identity=?,scopes=?,config=?,credential=?,status=? WHERE id=?').run(body.alias||row.alias,identity,scopes,JSON.stringify(config),body.secret||bindingChanged?hub.seal(JSON.stringify(credential),`connection:${id}`):row.credential,status,id);hub.db.prepare('DELETE FROM oauth_state WHERE connection_id=?').run(id);})();
   if(body.secret&&!config.client_id)manager.ensureNative(id);hub.audit({principal:'owner',action:body.secret?'connection.rotate':'connection.update',resource:id});return {connection:publicConnection(requireConnection(hub,id))};
  });
  app.delete('/api/v1/connections/:id',route,async(request)=>{

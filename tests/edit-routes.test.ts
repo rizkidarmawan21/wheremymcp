@@ -21,6 +21,23 @@ async function ownerApp(t: any) {
   return {app,hub,send};
 }
 
+test('changing a remote OAuth issuer drops its stored tokens and client secret', async t => {
+  const {hub,send}=await ownerApp(t);
+  const created=await send('POST','/api/v1/connections',{provider:'remote_oauth',alias:'remote-account',secret:'byo-secret',config:{client_id:'app',issuer:'https://auth.example/tenant',resource:'https://mcp.example/mcp',allowed_origin:'https://mcp.example'}});
+  assert.equal(created.statusCode,201,created.body);
+  const id=created.json().connection.id;
+  hub.db.prepare("UPDATE connection SET status='connected',credential=? WHERE id=?").run(hub.seal(JSON.stringify({client_secret:'byo-secret',access_token:'opaque-access',refresh_token:'opaque-refresh'}),'connection:'+id),id);
+  const credentialOf=()=>JSON.parse(hub.open((hub.db.prepare('SELECT credential FROM connection WHERE id=?').get(id) as any).credential,'connection:'+id));
+  const unchanged=await send('PATCH',`/api/v1/connections/${id}`,{alias:'remote-renamed'});
+  assert.equal(unchanged.statusCode,200);assert.equal(unchanged.json().connection.status,'connected');assert.equal(credentialOf().refresh_token,'opaque-refresh');
+  const moved=await send('PATCH',`/api/v1/connections/${id}`,{config:{issuer:'https://other.example/tenant',resource:'https://other.example/mcp',allowed_origin:'https://other.example'}});
+  assert.equal(moved.statusCode,200,moved.body);
+  assert.equal(moved.json().connection.status,'not_configured');
+  assert.deepEqual(credentialOf(),{},'tokens and the old client secret must not follow the new issuer');
+  assert.equal((await send('PATCH',`/api/v1/connections/${id}`,{secret:'new-byo-secret'})).statusCode,200);
+  assert.deepEqual(credentialOf(),{client_secret:'new-byo-secret'});
+});
+
 test('connection edit supports identity, scopes and config; provider config validation still applies', async t => {
   const {send}=await ownerApp(t);
   const created=await send('POST','/api/v1/connections',{provider:'bearer',alias:'n8n-account',identity:'ops@example.test',secret:'jwt-secret'});

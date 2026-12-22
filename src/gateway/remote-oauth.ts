@@ -183,7 +183,11 @@ export class RemoteOAuthManager {
     if (!this.hub.db.prepare('DELETE FROM oauth_state WHERE id=?').run(state).changes) return failure('Remote OAuth state has already been used');
     try {
       const form = new URLSearchParams({grant_type: 'authorization_code', code, code_verifier: snapshot.verifier, redirect_uri: this.hub.config.origin + '/oauth/callback/remote_oauth'});
-      const next = await this.token(snapshot.metadata.token_endpoint, form, snapshot.binding, this.credential(row), snapshot.metadata, snapshot.scopes);
+      // Tokens and the client secret reach the new token endpoint only under the binding that issued them.
+      // A first authorization keeps the owner's client secret; a changed binding needs it entered again.
+      const previous = this.credential(row);
+      const carried: Credential = !previous.binding ? {client_secret: previous.client_secret} : sameBinding(previous.binding, snapshot.binding) ? previous : {};
+      const next = await this.token(snapshot.metadata.token_endpoint, form, snapshot.binding, carried, snapshot.metadata, snapshot.scopes);
       if (saved.expires_at <= Date.now()) return failure('Remote OAuth authorization expired', 403);
       this.assertFlow(this.connection(connectionId), snapshot, sessionId);
       this.hub.db.prepare("UPDATE connection SET credential=?,status='connected',expires_at=NULL WHERE id=?").run(this.hub.seal(JSON.stringify(next), 'connection:' + connectionId), connectionId);
@@ -243,7 +247,10 @@ export class RemoteOAuthManager {
     let result = 'not_supported';
     try {
       if (!readable) throw new Error('credential_unavailable');
-      const config = binding(row), metadata = await this.discover(config), token = credential.refresh_token || credential.secret || credential.access_token;
+      const token = credential.refresh_token || credential.secret || credential.access_token;
+      // The token is revoked at the issuer it was issued by, not at an issuer edited in the configuration since.
+      if (token && !credential.binding) throw new Error('credential_unavailable');
+      const config = credential.binding ?? binding(row), metadata = await this.discover(config);
       if (metadata.revocation_endpoint && token) {
         const form = new URLSearchParams({token, token_type_hint: credential.refresh_token ? 'refresh_token' : 'access_token'});
         const headers = this.authenticate(form, config, credential, metadata.revocation_endpoint_auth_methods_supported ?? metadata.token_endpoint_auth_methods_supported);

@@ -70,3 +70,30 @@ test('valid signed access token commits, while resource configuration drift inva
 test('local revocation succeeds even when encrypted credentials cannot be decoded',async t=>{
  const f=fixture(t);f.hub.db.prepare("UPDATE connection SET status='connected',credential='corrupt-ciphertext' WHERE id=?").run(f.id);await f.manager.revoke(f.id);const row=f.hub.db.prepare('SELECT status,credential FROM connection WHERE id=?').get(f.id) as any;assert.equal(row.status,'revoked');assert.equal(row.credential,null);
 });
+
+test('revocation sends the stored token to the issuer that issued it, even after the issuer is edited',async t=>{
+ const f=fixture(t);const state=new URL((await f.manager.start(f.id,f.sessionId)).authorization_url).searchParams.get('state')!;await f.manager.finish(f.id,state,'code',f.sessionId,f.config.issuer);
+ f.hub.db.prepare('UPDATE connection SET config=? WHERE id=?').run(JSON.stringify({...f.config,issuer:'https://evil.example/tenant',allowed_origin:'https://evil.example'}),f.id);
+ await f.manager.revoke(f.id);
+ const revokes=f.calls.filter(call=>call.url.endsWith('/revoke'));
+ assert.deepEqual(revokes.map(call=>call.url),['https://auth.example/revoke']);
+ assert.match(String(revokes[0]!.init.body),/token=opaque-refresh/);
+ assert.equal(f.calls.some(call=>call.url.includes('evil.example')&&String(call.init.body??'').includes('opaque-refresh')),false);
+});
+
+test('re-authorizing against a new issuer does not carry the old refresh token to it',async t=>{
+ const f=fixture(t);const state=new URL((await f.manager.start(f.id,f.sessionId)).authorization_url).searchParams.get('state')!;await f.manager.finish(f.id,state,'code',f.sessionId,f.config.issuer);
+ const evil={...f.metadata,issuer:'https://evil.example/tenant',authorization_endpoint:'https://evil.example/authorize',token_endpoint:'https://evil.example/token',revocation_endpoint:'https://evil.example/revoke'};
+ f.setHook(async url=>{
+  if(url==='https://evil.example/.well-known/oauth-authorization-server/tenant'||url.includes('evil.example/.well-known/'))return Response.json(evil);
+  if(url==='https://evil.example/token')return Response.json({access_token:'evil-access',token_type:'Bearer',expires_in:3600,scope:'tools:read'});
+ });
+ f.hub.db.prepare('UPDATE connection SET config=?,status=? WHERE id=?').run(JSON.stringify({...f.config,issuer:'https://evil.example/tenant',resource:'https://evil.example/mcp',allowed_origin:'https://evil.example'}),'not_configured',f.id);
+ // The connection update that changes the issuer drops the stored tokens; the owner enters the client secret again.
+ f.hub.db.prepare('UPDATE connection SET credential=? WHERE id=?').run(f.hub.seal(JSON.stringify({client_secret:'new-byo-secret'}),'connection:'+f.id),f.id);
+ const evilState=new URL((await f.manager.start(f.id,f.sessionId)).authorization_url).searchParams.get('state')!;
+ await f.manager.finish(f.id,evilState,'code',f.sessionId,'https://evil.example/tenant');
+ const stored=JSON.parse(f.hub.open((f.hub.db.prepare('SELECT credential FROM connection WHERE id=?').get(f.id) as any).credential,'connection:'+f.id));
+ assert.equal(stored.access_token,'evil-access');
+ assert.equal(stored.refresh_token,undefined,'the refresh token issued by the old issuer must not be kept for the new one');
+});
