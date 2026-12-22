@@ -54,6 +54,8 @@ function trustedDevices(hub:Hub){
       if(presented)failures.delete(presented);
       hub.db.transaction(()=>{
         hub.db.prepare('DELETE FROM trusted_device WHERE expires_at<=?').run(now);
+        // The presented record is replaced, so one browser holds one record however often it logs in.
+        if(presented)hub.db.prepare('DELETE FROM trusted_device WHERE hash=?').run(presented);
         hub.db.prepare('INSERT INTO trusted_device(hash,expires_at) VALUES(?,?)').run(hashToken(token),now+trustedDeviceMs);
         // The newest record has the latest expiry, so trimming after the insert keeps it.
         hub.db.prepare('DELETE FROM trusted_device WHERE hash IN (SELECT hash FROM trusted_device ORDER BY expires_at DESC LIMIT -1 OFFSET ?)').run(trustedDeviceLimit);
@@ -174,14 +176,14 @@ export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:Owne
     const recovery_codes=left.n===0?replaceRecoveryCodes(hub):[];
     hub.db.prepare('DELETE FROM session WHERE id<>?').run(request.ownerSession!.id);hub.audit({action:'auth.mfa.enable',principal:'owner'});return {ok:true,recovery_codes};
   });
-  app.post('/auth/mfa/disable',{preHandler:requireOwner,config:limited},async(request)=>{
+  app.post('/auth/mfa/disable',{preHandler:requireOwner,config:limited},async(request,reply)=>{
     if(hub.config.publicMode)throw httpError(403,'MFA cannot be disabled in public mode');
     const body=z.object({password:z.string().max(1024),totp:z.string().max(10)}).strict().parse(request.body);
     if(!(await hub.verifyStepUp(body.password,body.totp)))throw httpError(401,'Step-up authentication failed');
     // Spent or replaced recovery codes must not survive a disable and re-enable cycle.
     hub.db.prepare('DELETE FROM recovery_code').run();
     hub.db.prepare('UPDATE owner SET mfa_enabled=0,totp_secret=NULL,last_totp_step=NULL WHERE id=1').run();
-    clearSessions(hub);devices.clear();hub.audit({action:'auth.mfa.disable',principal:'owner'});return {ok:true,reauthenticate:true,recovery_codes_invalidated:true};
+    clearSessions(hub);devices.clear();devices.remember(request,reply);hub.audit({action:'auth.mfa.disable',principal:'owner'});return {ok:true,reauthenticate:true,recovery_codes_invalidated:true};
   });
   app.post('/auth/password',{preHandler:requireOwner,config:limited},async(request,reply)=>{
     const body=z.object({password:z.string().max(1024),new_password:passwordSchema,totp:z.string().max(10).optional()}).strict().parse(request.body);

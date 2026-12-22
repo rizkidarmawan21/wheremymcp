@@ -70,6 +70,23 @@ test('v3 upgrade preserves existing client credentials and never grants manageme
  }finally{hub?.close();rmSync(dir,{recursive:true,force:true});}
 });
 
+test('v6 upgrade marks imported servers without an approved tool as pending a live refresh',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'hub-v6-upgrade-')),key=randomBytes(32),config=loadConfig({HUB_DATA_DIR:dir}),path=join(dir,'hub.sqlite');
+ let hub:Hub|undefined;
+ try{
+  hub=new Hub(path,key,config);
+  hub.db.prepare('INSERT INTO upstream(id,name,url,status,created_at) VALUES(?,?,?,?,?)').run('imported','Imported','https://example.test/a','registered',0);
+  hub.db.prepare('INSERT INTO upstream(id,name,url,status,created_at) VALUES(?,?,?,?,?)').run('reviewed','Reviewed','https://example.test/b','active',0);
+  hub.db.prepare('INSERT INTO tool(id,upstream_id,name,gateway_name,input_schema,fingerprint,approved_fingerprint,risk) VALUES(?,?,?,?,?,?,?,?)').run('t1','imported','a','g1','{}','fp',null,'unreviewed');
+  hub.db.prepare('INSERT INTO tool(id,upstream_id,name,gateway_name,input_schema,fingerprint,approved_fingerprint,risk) VALUES(?,?,?,?,?,?,?,?)').run('t2','reviewed','b','g2','{}','fp','fp','read');
+  hub.db.prepare("INSERT INTO settings(key,value) VALUES('import_requires_refresh:imported','true'),('import_requires_refresh:reviewed','true')").run();
+  hub.db.exec("DROP TABLE trusted_device; DELETE FROM schema_migration WHERE version>=7");hub.close();hub=undefined;
+  hub=new Hub(path,key,config);
+  assert.equal(hub.setting('import_pending:imported'),'true','an unapproved server keeps the import marker');
+  assert.equal(hub.setting('import_pending:reviewed'),undefined,'a server with an approved tool is not treated as imported');
+ }finally{hub?.close();rmSync(dir,{recursive:true,force:true});}
+});
+
 test('v5 upgrade gives generated tool names a readable form and keeps ids, grants and approvals',()=>{
  const dir=mkdtempSync(join(tmpdir(),'hub-v5-upgrade-')),key=randomBytes(32),config=loadConfig({HUB_DATA_DIR:dir}),path=join(dir,'hub.sqlite');
  let hub:Hub|undefined;

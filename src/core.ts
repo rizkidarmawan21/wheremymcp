@@ -94,6 +94,8 @@ const migrations: Migration[] = [
   { version: 7, up: db => {
     // Browsers that completed an owner login; the hash of their device cookie and its expiry.
     db.exec('CREATE TABLE IF NOT EXISTS trusted_device(hash TEXT PRIMARY KEY,expires_at INTEGER NOT NULL)');
+    // Servers imported before this release are marked as pending a live refresh. Without an approved tool, the marker can only come from an import.
+    db.exec("INSERT OR IGNORE INTO settings(key,value) SELECT 'import_pending:'||substr(key,length('import_requires_refresh:')+1),'true' FROM settings WHERE key LIKE 'import_requires_refresh:%' AND value='true' AND substr(key,length('import_requires_refresh:')+1) NOT IN (SELECT upstream_id FROM tool WHERE approved_fingerprint IS NOT NULL)");
   }},
 ];
 

@@ -161,6 +161,8 @@ test('turning two-step login off removes the recovery codes issued before it',as
     const disabled=await post('/auth/mfa/disable',{password,totp:totp.generate({timestamp:Date.now()+30_000})},{cookie,'x-csrf-token':csrf});
     assert.equal(disabled.statusCode,200);
     assert.equal(disabled.json().recovery_codes_invalidated,true);
+    assert.match(String(disabled.headers['set-cookie']),/hub_device=/,'the browser that turned MFA off stays trusted');
+    assert.equal((hub.db.prepare('SELECT COUNT(*) AS n FROM trusted_device').get() as any).n,1);
     assert.equal((hub.db.prepare('SELECT COUNT(*) AS n FROM recovery_code').get() as any).n,0);
     hub.db.prepare('UPDATE owner SET mfa_enabled=1, totp_secret=? WHERE id=1').run(hub.seal(secret32,'owner:totp'));
     const reused=await post('/auth/session',{password,recovery_code:codes[1]!});
@@ -287,7 +289,7 @@ test('enabling two-step login again issues recovery codes when none remain',asyn
   }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
 });
 
-test('a trusted browser loses its exemption after five failed logins and a successful login resets the count',async t=>{
+test('a trusted browser loses its exemption after five failed logins, and a successful login restarts the count',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'hub-device-failures-'));const key=randomBytes(32);
   const config=loadConfig({HUB_DATA_DIR:dir});writeFileSync(config.bootstrapTokenFile,'setup-test-token',{mode:0o600});writeFileSync(config.masterKeyFile,key,{mode:0o600});
   const hub=new Hub(':memory:',key,config);const app=await createApp(hub);
@@ -297,13 +299,32 @@ test('a trusted browser loses its exemption after five failed logins and a succe
   const count=()=>(hub.db.prepare('SELECT COUNT(*) AS n FROM trusted_device').get() as any).n;
   try{
     await app.inject({method:'POST',url:'/setup/claim',headers:{host:'127.0.0.1:8080'},payload:{setup_token:'setup-test-token',password}});
-    const first=device(await from({password}));assert.equal(count(),1);
-    for(let i=0;i<4;i++)assert.equal((await from({password:wrong},{cookie:`hub_device=${first}`})).statusCode,401);
-    const success=await from({password},{cookie:`hub_device=${first}`});assert.equal(success.statusCode,200);
-    for(let i=0;i<4;i++)assert.equal((await from({password:wrong},{cookie:`hub_device=${first}`})).statusCode,401,'the count restarts after a success');
-    assert.equal(count(),2,'the device record survives four failures after the reset');
-    assert.equal((await from({password:wrong},{cookie:`hub_device=${first}`})).statusCode,401,'the fifth failure is still answered normally');
-    assert.equal(count(),1,'the device record is deleted at the fifth failure');
-    assert.equal((await from({password:wrong},{cookie:`hub_device=${first}`})).statusCode,429,'the deleted device no longer bypasses the lock');
+    let current=device(await from({password}));assert.equal(count(),1);
+    for(let i=0;i<4;i++)assert.equal((await from({password:wrong},{cookie:`hub_device=${current}`})).statusCode,401);
+    const success=await from({password},{cookie:`hub_device=${current}`});assert.equal(success.statusCode,200);
+    current=device(success);assert.equal(count(),1,'the presented record is replaced, not kept beside the new one');
+    for(let i=0;i<4;i++)assert.equal((await from({password:wrong},{cookie:`hub_device=${current}`})).statusCode,401,'the count restarts after a success');
+    assert.equal(count(),1,'the device record survives four failures after the reset');
+    assert.equal((await from({password:wrong},{cookie:`hub_device=${current}`})).statusCode,401,'the fifth failure is still answered normally');
+    assert.equal(count(),0,'the device record is deleted at the fifth failure');
+    assert.equal((await from({password:wrong},{cookie:`hub_device=${current}`})).statusCode,429,'the deleted device no longer bypasses the lock');
+  }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('one browser rotating its device cookie does not evict another trusted browser',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'hub-device-rotate-'));const key=randomBytes(32);
+  const config=loadConfig({HUB_DATA_DIR:dir});writeFileSync(config.bootstrapTokenFile,'setup-test-token',{mode:0o600});writeFileSync(config.masterKeyFile,key,{mode:0o600});
+  const hub=new Hub(':memory:',key,config);const app=await createApp(hub);
+  const password='Correct-horse.battery/staple-2026',wrong='Wrong-horse.battery/staple-2026';let clock=Date.now();t.mock.method(Date,'now',()=>clock);
+  let seq=0;const from=(payload:any,headers:any={})=>app.inject({method:'POST',url:'/auth/session',payload,remoteAddress:`10.6.0.${++seq}`,headers:{host:'127.0.0.1:8080',...headers}});
+  const device=(res:any)=>/hub_device=([^;,]+)/.exec(String(res.headers['set-cookie']))?.[1]!;
+  try{
+    await app.inject({method:'POST',url:'/setup/claim',headers:{host:'127.0.0.1:8080'},payload:{setup_token:'setup-test-token',password}});
+    const other=device(await from({password}));
+    let mine=device(await from({password}));
+    for(let i=0;i<25;i++){const res=await from({password},{cookie:`hub_device=${mine}`});assert.equal(res.statusCode,200);mine=device(res);}
+    assert.equal((hub.db.prepare('SELECT COUNT(*) AS n FROM trusted_device').get() as any).n,2,'one record per browser');
+    for(let i=0;i<3;i++)assert.equal((await from({password:wrong})).statusCode,401);
+    assert.equal((await from({password},{cookie:`hub_device=${other}`})).statusCode,200,'the other browser keeps its exemption while the lock is active');
   }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
 });

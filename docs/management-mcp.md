@@ -47,7 +47,7 @@ Write grants configuration-administrator authority over servers, profile access 
 
 Management cannot set a server's write policy to `allow`; only the owner can, in the dashboard.
 
-Management cannot add or change a server's private-network exceptions, lower a tool's risk below its current or classified level, or bind a stored connection to a server unless the owner pinned that connection's `allowed_origin` to the server's origin. Only the owner can do these in the dashboard.
+Management cannot add or change a server's private-network exceptions, change the URL of a server that has private-network exceptions, lower a tool's risk below its current or classified level, or bind a stored connection to a server unless the owner pinned that connection's `allowed_origin` to the server's origin. Only the owner can do these in the dashboard.
 
 `client_create` can issue only ordinary clients, and `client_rotate` can rotate only clients without management authority. They return the new ordinary token once, so the MCP client, conversation and tool-result logs can receive that secret. Only the owner can grant management access or rotate a management-enabled client. Connection reads never return provider credentials; client lists never return token hashes.
 

@@ -153,6 +153,12 @@ test('the validator cache stays bounded when many distinct schemas are compiled'
  assert.ok(compiledSchemaEntries()<=512,`validator entries ${compiledSchemaEntries()} must stay bounded`);
 });
 
+test('a schema that fails to compile is refused and leaves the validator caches usable and bounded',()=>{
+ for(let i=0;i<600;i++)assert.throws(()=>compileSchema({type:'object',properties:{[`bad${i}`]:{type:'nonexistent'}}}));
+ assert.ok(compiledSchemaEntries()<=512,`validator entries ${compiledSchemaEntries()} must stay bounded`);
+ assert.equal(compileSchema({type:'object'})({}),true);
+});
+
 test('a server edit that is not an import keeps the reviewed risk and grants through a live refresh',async t=>{
  const f=await fixture(t);const upstream=await f.add();const tool=(await f.api('GET','/api/v1/tools')).tools[0];
  await f.api('POST',`/api/v1/tools/${tool.id}/approve`,{risk:'write',enabled:true});f.db.prepare('INSERT INTO profile_grant VALUES(?,?,NULL,?)').run('profile',tool.id,'write');

@@ -34,7 +34,9 @@ function sameMetadata(row:ToolRow,metadata:{description:string;input_schema:unkn
 export function compileSchema(schema:Record<string,unknown>):ValidateFunction{
  const key=JSON.stringify(schema),cached=compiledSchemas.get(key);if(cached)return cached;
  if(compiledSchemas.size>=256){compiledSchemas.clear();newValidators();}
- const validate=schemaValidator(schema).compile(schema);compiledSchemas.set(key,validate);return validate;
+ let validate:ValidateFunction;
+ try{validate=schemaValidator(schema).compile(schema);}catch(error){newValidators();throw error;}
+ compiledSchemas.set(key,validate);return validate;
 }
 // Entries held by the map and by both Ajv instances, for tests of the bound.
 export function compiledSchemaEntries():number{return compiledSchemas.size+(ajv as unknown as {_cache:Map<unknown,unknown>})._cache.size+(ajv2020 as unknown as {_cache:Map<unknown,unknown>})._cache.size;}
