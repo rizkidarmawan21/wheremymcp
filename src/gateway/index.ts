@@ -1,17 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,preHandlerHookHandler} from 'fastify';
 import {Server,createMcpHandler,ProtocolError,type Tool,type CallToolResult} from '@modelcontextprotocol/server';
-import {Client,StreamableHTTPClientTransport} from '@modelcontextprotocol/client';
+import {Client,StreamableHTTPClientTransport,ProtocolError as UpstreamProtocolError,SdkError,SdkErrorCode} from '@modelcontextprotocol/client';
 import {Ajv} from 'ajv';
 import {Ajv2020} from 'ajv/dist/2020.js';
 import safeRegex from 'safe-regex2';
 import {z} from 'zod';
 import type {Hub} from '../core.js';
 import {safeFetch,validateTarget} from './network.js';
-import {listManagementTools,callManagementTool,isManagementTool} from '../management.js';
+import {listManagementTools,callManagementTool,isManagementTool,isDelegated} from '../management.js';
+import {gatewayToolName} from '../names.js';
 export {safeFetch,validateTarget} from './network.js';
 
-type Upstream={id:string;name:string;url:string;connection_id:string|null;status:string;allowed_private_ips:string;timeout_ms:number;created_at:number};
+type Upstream={id:string;name:string;url:string;connection_id:string|null;status:string;allowed_private_ips:string;timeout_ms:number;created_at:number;write_policy:'approve'|'allow'};
 type ToolRow={id:string;upstream_id:string;name:string;gateway_name:string;description:string;input_schema:string;annotations:string;fingerprint:string;approved_fingerprint:string|null;risk:string;enabled:number;previous_metadata:string|null};
 type NativeHub=Hub & {nativeTools?:(connectionId:string)=>Promise<Tool[]>;nativeCall?:(connectionId:string,name:string,args:Record<string,unknown>,signal?:AbortSignal)=>Promise<CallToolResult>};
 function cancellable<T>(promise:Promise<T>,signal:AbortSignal):Promise<T>{signal.throwIfAborted();return new Promise((resolve,reject)=>{const abort=()=>reject(new Error('upstream_cancelled'));signal.addEventListener('abort',abort,{once:true});promise.then(resolve,reject).finally(()=>signal.removeEventListener('abort',abort));});}
@@ -30,7 +31,30 @@ function redact(value:unknown,secrets:string[]):unknown {
  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([key,item])=>[redact(key,secrets) as string,redact(item,secrets)]));return value;
 }
 function fail(code:string,statusCode=400):never {throw Object.assign(new Error(code),{statusCode});}
-function protocolFail():never {throw new ProtocolError(-32000,'Gateway policy denied or upstream unavailable');}
+const callMessages={
+ tool_unavailable:'This tool is unknown, disabled or not granted to this client. Reload the tool list; the owner can change access in the dashboard.',
+ approval_required:'The owner must approve this exact call in the dashboard. Retry with the approval ID in _meta.wheremymcp_approval_id.',
+ invalid_arguments:'The arguments do not match the tool schema.',
+ server_busy:'Too many calls are running on this MCP server. Retry shortly.',
+ server_unavailable:'The MCP server is temporarily unavailable. Retry later.',
+ server_auth_required:'The account for this MCP server is missing, expired or rejected. The owner must update it under Connections.',
+ timeout:'The MCP server did not answer in time.',
+ response_too_large:'The MCP server returned more data than the gateway allows. Narrow the request.',
+ outcome_unknown:'The call was sent but its result is unknown. It may have taken effect: check the current state before retrying.',
+ gateway_stopped:'The owner has stopped the gateway.',
+ upstream_error:'The MCP server returned an error.',
+ cancelled:'The call was cancelled.',
+};
+type CallCode=keyof typeof callMessages;
+class CallError extends Error{constructor(readonly code:CallCode,message:string=callMessages[code]){super(message);}}
+const destructiveWords=new Set(['delete','remove','destroy','drop','purge','erase','wipe','truncate','terminate','kill','uninstall','revoke']);
+export function classifyRisk(name:string,hints:Record<string,unknown>):'read'|'write'|'delete'{
+ if(hints.destructiveHint===true)return 'delete';if(hints.readOnlyHint===true)return 'read';if(hints.destructiveHint===false)return 'write';
+ const words=name.replace(/([a-z0-9])([A-Z])/g,'$1_$2').replace(/([A-Z])([A-Z][a-z])/g,'$1_$2').toLowerCase().split(/[_\-.:]+/);
+ return words.some(word=>destructiveWords.has(word))?'delete':'write';
+}
+const needsApproval=(risk:string,upstream:Upstream)=>risk==='delete'||(risk==='write'&&upstream.write_policy!=='allow');
+const maxCalls=32,maxServerCalls=8,breakerFailures=5,breakerPause=30_000;
 function canonical(value:unknown):string {
  if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';
  if(value&&typeof value==='object')return '{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+canonical((value as Record<string,unknown>)[k])).join(',')+'}';
@@ -48,15 +72,29 @@ function parseTool(tool:ToolRow){return {...tool,input_schema:JSON.parse(tool.in
 function toolDefinition(tool:ToolRow):Tool{return {name:tool.gateway_name,description:tool.description,inputSchema:JSON.parse(tool.input_schema),annotations:JSON.parse(tool.annotations)};}
 
 export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:preHandlerHookHandler):Promise<void>{
- const locks=new Set<string>();const failures=new Map<string,number>();let active=0;
+ const locks=new Set<string>();let active=0;
+ const calls=new Map<string,number>();let totalCalls=0;
+ const breakers=new Map<string,{failures:number;openUntil:number;trial:boolean}>();
  const audit=(action:string,resource:string,outcome='success',detail?:string,principal='owner',latency_ms?:number)=>hub.audit({action,resource,outcome,detail,principal,latency_ms});
  const stopped=()=>['true','1'].includes(hub.setting('emergency_stop')??'false');
  const getUpstream=(id:string):Upstream=>{const u=hub.db.prepare('SELECT * FROM upstream WHERE id=?').get(id) as Upstream|undefined;if(!u)fail('upstream_not_found',404);return u;};
  const getTool=(id:string):ToolRow=>{const tool=hub.db.prepare('SELECT * FROM tool WHERE id=?').get(id) as ToolRow|undefined;if(!tool)fail('tool_not_found',404);return tool;};
  const lock=(u:Upstream)=>{if(active>=8||locks.has(u.id))fail('upstream_busy',429);locks.add(u.id);active++;return ()=>{locks.delete(u.id);active--;};};
+ const beginCall=(u:Upstream)=>{
+  const breaker=breakers.get(u.id),trial=!!breaker&&breaker.failures>=breakerFailures;
+  if(trial&&(breaker.trial||breaker.openUntil>Date.now()))throw new CallError('server_unavailable');
+  const running=calls.get(u.id)??0;if(running>=maxServerCalls||totalCalls>=maxCalls)throw new CallError('server_busy');
+  calls.set(u.id,running+1);totalCalls++;if(trial)breaker.trial=true;
+  return ()=>{totalCalls--;const left=(calls.get(u.id)??1)-1;if(left)calls.set(u.id,left);else calls.delete(u.id);if(trial)breaker.trial=false;};
+ };
+ const serverFailed=(id:string)=>{
+  const breaker=breakers.get(id)??{failures:0,openUntil:0,trial:false};breaker.failures++;breakers.set(id,breaker);
+  if(breaker.failures>=breakerFailures){breaker.openUntil=Date.now()+breakerPause;audit('upstream.circuit_open',id,'paused','repeated_failure');}
+ };
  function authorization(client:ClientRow,tool:ToolRow):Upstream {
+  if(stopped())fail('gateway_stopped',403);
   const fresh=hub.db.prepare('SELECT * FROM client WHERE id=?').get(client.id) as ClientRow|undefined;
-  if(stopped()||!fresh||fresh.status!=='active'||(fresh.expires_at!=null&&fresh.expires_at<=Date.now())||!hub.db.prepare('SELECT id FROM profile WHERE id=?').get(fresh.profile_id))fail('policy_denied',403);
+  if(!fresh||fresh.status!=='active'||(fresh.expires_at!=null&&fresh.expires_at<=Date.now())||!hub.db.prepare('SELECT id FROM profile WHERE id=?').get(fresh.profile_id))fail('policy_denied',403);
   const current=getTool(tool.id);const u=getUpstream(current.upstream_id);
   if(hub.setting('import_requires_refresh:'+u.id)==='true'||u.status!=='active'||!current.enabled||current.fingerprint!==current.approved_fingerprint||current.fingerprint!==tool.fingerprint||current.risk!==tool.risk||!['read','write','delete'].includes(current.risk))fail('policy_denied',403);
   const grant=hub.db.prepare('SELECT * FROM profile_grant WHERE profile_id=? AND tool_id=? AND connection_id IS ? AND action_class=?').get(fresh.profile_id,current.id,u.connection_id,current.risk);
@@ -108,13 +146,16 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
     const existing=hub.db.prepare('SELECT * FROM tool WHERE upstream_id=?').all(u.id) as ToolRow[];
     for(const {tool,metadata,fingerprint}of validated){
      const old=existing.find(t=>t.name===tool.name);
-     if(!old){const id=randomUUID();const gatewayName='u_'+u.id.replaceAll('-','')+'__'+createHash('sha256').update(tool.name).digest('hex');hub.db.prepare('INSERT INTO tool(id,upstream_id,name,gateway_name,description,input_schema,annotations,fingerprint,approved_fingerprint,risk,enabled) VALUES(?,?,?,?,?,?,?,?,NULL,?,0)').run(id,u.id,tool.name,gatewayName,metadata.description,JSON.stringify(metadata.input_schema),JSON.stringify(metadata.annotations),fingerprint,'unreviewed');}
+     if(!old){const id=randomUUID();const gatewayName=gatewayToolName(u.id,current.name,tool.name,name=>!!hub.db.prepare('SELECT 1 FROM tool WHERE gateway_name=?').get(name));hub.db.prepare('INSERT INTO tool(id,upstream_id,name,gateway_name,description,input_schema,annotations,fingerprint,approved_fingerprint,risk,enabled) VALUES(?,?,?,?,?,?,?,?,NULL,?,0)').run(id,u.id,tool.name,gatewayName,metadata.description,JSON.stringify(metadata.input_schema),JSON.stringify(metadata.annotations),fingerprint,'unreviewed');}
      else if(old.fingerprint!==fingerprint){const previous=old.approved_fingerprint===old.fingerprint?JSON.stringify({description:old.description,input_schema:JSON.parse(old.input_schema),annotations:JSON.parse(old.annotations),fingerprint:old.fingerprint}):old.previous_metadata;hub.db.prepare('UPDATE tool SET description=?,input_schema=?,annotations=?,fingerprint=?,enabled=0,previous_metadata=? WHERE id=?').run(metadata.description,JSON.stringify(metadata.input_schema),JSON.stringify(metadata.annotations),fingerprint,previous,old.id);audit('tool.drift',old.id,'quarantined','metadata_changed');}
     }
     for(const old of existing)if(!seen.has(old.name))hub.db.prepare('UPDATE tool SET enabled=0,approved_fingerprint=NULL WHERE id=?').run(old.id);
-    hub.setSetting('import_requires_refresh:'+u.id,'false');failures.delete(u.id);if(u.status==='error')hub.db.prepare("UPDATE upstream SET status='pending_review' WHERE id=?").run(u.id);
+    hub.setSetting('import_requires_refresh:'+u.id,'false');breakers.delete(u.id);if(u.status==='error')hub.db.prepare("UPDATE upstream SET status='pending_review' WHERE id=?").run(u.id);
    })();audit('upstream.refresh',u.id);return {tools_count:tools.length,names:tools.map(tool=>tool.name)};
-  }catch(error){hub.db.prepare("UPDATE upstream SET status='error' WHERE id=? AND status!='disabled'").run(u.id);const status=(error as {statusCode?:number}).statusCode;if(status===401||status===403){audit('upstream.refresh',u.id,'failure','authentication_required');fail('upstream_auth_required',403);}audit('upstream.refresh',u.id,'failure','discovery_failed');fail('upstream_discovery_failed',502);}finally{release();}
+  }catch(error){const status=(error as {statusCode?:number}).statusCode;
+   // An outage or rejected account must not take a working server out of service; bad metadata still does.
+   const outage=status===undefined||status===401||status===403;
+   hub.db.prepare("UPDATE upstream SET status='error' WHERE id=? AND status!='disabled' AND NOT(? AND status='active')").run(u.id,outage?1:0);if(status===401||status===403){audit('upstream.refresh',u.id,'failure','authentication_required');fail('upstream_auth_required',403);}audit('upstream.refresh',u.id,'failure','discovery_failed');fail('upstream_discovery_failed',502);}finally{release();}
  }
  app.get('/api/v1/upstreams',{preHandler:requireOwner},async()=>({upstreams:(hub.db.prepare('SELECT * FROM upstream ORDER BY created_at,id').all() as Upstream[]).map(u=>({...u,allowed_private_ips:JSON.parse(u.allowed_private_ips)}))}));
  app.post('/api/v1/upstreams',{preHandler:requireOwner},async req=>{
@@ -125,11 +166,13 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   try{await validateTarget(b.url,allowed);}catch{fail('invalid_or_blocked_target');}
   if(b.connection_id!=null&&(typeof b.connection_id!=='string'||!hub.db.prepare("SELECT id FROM connection WHERE id=? AND status IN ('active','connected')").get(b.connection_id)))fail('invalid_connection');
   const timeout=Number(b.timeout_ms??15_000);if(!Number.isInteger(timeout)||timeout<100||timeout>60_000)fail('invalid_timeout');
-  const id=randomUUID();hub.db.prepare('INSERT INTO upstream VALUES(?,?,?,?,?,?,?,?)').run(id,b.name.trim(),b.url,b.connection_id??null,'pending_review',JSON.stringify(allowed),timeout,Date.now());audit('upstream.create',id);if(allowed.length)audit('upstream.private_exception',id,'success','exact_ip_allowlist');return {upstream:{...getUpstream(id),allowed_private_ips:allowed}};
+  const id=randomUUID();hub.db.prepare('INSERT INTO upstream(id,name,url,connection_id,status,allowed_private_ips,timeout_ms,created_at) VALUES(?,?,?,?,?,?,?,?)').run(id,b.name.trim(),b.url,b.connection_id??null,'pending_review',JSON.stringify(allowed),timeout,Date.now());audit('upstream.create',id);if(allowed.length)audit('upstream.private_exception',id,'success','exact_ip_allowlist');return {upstream:{...getUpstream(id),allowed_private_ips:allowed}};
  });
  app.post('/api/v1/upstreams/:id/refresh',{preHandler:requireOwner},async req=>({tools_count:(await refresh(getUpstream(identifier(req)))).tools_count}));
  app.post('/api/v1/upstreams/:id/auto-approve-tools',{preHandler:requireOwner},async req=>{
-  if(body(req).trust_server!==true)fail('explicit_server_trust_required');
+  const {trust_server,allow_writes}=body(req);if(trust_server!==true)fail('explicit_server_trust_required');
+  if(allow_writes!==undefined&&typeof allow_writes!=='boolean')fail('invalid_write_policy');
+  if(allow_writes&&isDelegated(req))fail('owner_required_for_write_policy',403);
   const original=getUpstream(identifier(req)),discovery=await refresh(original);
   if(!discovery.names.length)fail('no_current_tools_discovered',409);
   const names=new Set(discovery.names),riskCounts={read:0,write:0,delete:0};let approved=0;
@@ -139,10 +182,11 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
    const tools=hub.db.prepare('SELECT * FROM tool WHERE upstream_id=?').all(original.id) as ToolRow[];
    for(const tool of tools){
     if(!names.has(tool.name))continue;
-    const hints=JSON.parse(tool.annotations),risk=hints.destructiveHint===true?'delete':hints.readOnlyHint===true?'read':'write';
+    const risk=classifyRisk(tool.name,JSON.parse(tool.annotations));
     hub.db.prepare('UPDATE tool SET risk=?,enabled=1,approved_fingerprint=fingerprint,previous_metadata=NULL WHERE id=?').run(risk,tool.id);
     hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);riskCounts[risk]++;approved++;audit('tool.approve',tool.id,'success','trusted_server_annotations');
    }
+   if(allow_writes!==undefined){const policy=allow_writes?'allow':'approve';hub.db.prepare('UPDATE upstream SET write_policy=? WHERE id=?').run(policy,original.id);if(policy!==current.write_policy)audit('upstream.write_policy',original.id,'success',policy);}
    hub.db.prepare("UPDATE upstream SET status='active' WHERE id=?").run(original.id);audit('upstream.tools.auto_approve',original.id,'success','explicit_server_trust');
   })();return {approved,risk_counts:riskCounts};
  });
@@ -155,20 +199,28 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   const allowed=b.allowed_private_ips??JSON.parse(u.allowed_private_ips||'[]');
   if(!Array.isArray(allowed)||allowed.some((ip:any)=>typeof ip!=='string'))fail('invalid_private_exception');
   const connectionId=b.connection_id===undefined?u.connection_id:b.connection_id;
-  if(connectionId!=null&&(typeof connectionId!=='string'||!hub.db.prepare("SELECT id FROM connection WHERE id=? AND status IN ('active','connected')").get(connectionId)))fail('invalid_connection');
+  const connectionChanged=(connectionId??null)!==u.connection_id;
+  if(connectionChanged&&connectionId!=null&&(typeof connectionId!=='string'||!hub.db.prepare("SELECT id FROM connection WHERE id=? AND status IN ('active','connected')").get(connectionId)))fail('invalid_connection');
   const timeout=Number(b.timeout_ms??u.timeout_ms);if(!Number.isInteger(timeout)||timeout<100||timeout>60_000)fail('invalid_timeout');
-  try{await validateTarget(url,allowed as string[]);}catch{fail('invalid_or_blocked_target');}
   const urlChanged=url!==u.url,allowedChanged=JSON.stringify(allowed)!==JSON.stringify(JSON.parse(u.allowed_private_ips||'[]'));
-  hub.db.prepare('UPDATE upstream SET name=?,url=?,connection_id=?,status=?,allowed_private_ips=?,timeout_ms=? WHERE id=?').run(name,url,connectionId??null,'registered',JSON.stringify(allowed),timeout,u.id);
+  if(u.url.startsWith('native://')?(urlChanged||allowedChanged||connectionChanged):false)fail('native_server_binding_is_fixed');
+  if(urlChanged||allowedChanged)try{await validateTarget(url,allowed as string[]);}catch{fail('invalid_or_blocked_target');}
+  if(b.write_policy!==undefined&&b.write_policy!=='approve'&&b.write_policy!=='allow')fail('invalid_write_policy');
+  if(b.write_policy==='allow'&&isDelegated(req))fail('owner_required_for_write_policy',403);
+  // Trust covers one endpoint and account; a new one starts with approvals again.
+  const policy=b.write_policy??(urlChanged||connectionChanged?'approve':u.write_policy);
+  const status=urlChanged||allowedChanged||connectionChanged?'registered':getUpstream(u.id).status;
+  hub.db.prepare('UPDATE upstream SET name=?,url=?,connection_id=?,status=?,allowed_private_ips=?,timeout_ms=?,write_policy=? WHERE id=?').run(name,url,connectionId??null,status,JSON.stringify(allowed),timeout,policy,u.id);
   if(urlChanged||allowedChanged)hub.setSetting('import_requires_refresh:'+u.id,'true');
-  audit('upstream.update',u.id);if(allowedChanged&&(allowed as string[]).length)audit('upstream.private_exception',u.id,'success','exact_ip_allowlist');
+  if(urlChanged||connectionChanged)breakers.delete(u.id);
+  audit('upstream.update',u.id);if(policy!==u.write_policy)audit('upstream.write_policy',u.id,'success',policy);if(allowedChanged&&(allowed as string[]).length)audit('upstream.private_exception',u.id,'success','exact_ip_allowlist');
   return {upstream:{...getUpstream(u.id),allowed_private_ips:allowed}};
  });
  app.delete('/api/v1/upstreams/:id',{preHandler:requireOwner},async req=>{
   const u=getUpstream(identifier(req));
   hub.db.prepare('DELETE FROM upstream WHERE id=?').run(u.id);
   hub.db.prepare('DELETE FROM settings WHERE key=?').run(`import_requires_refresh:${u.id}`);
-  audit('upstream.delete',u.id);return {deleted:true};
+  breakers.delete(u.id);audit('upstream.delete',u.id);return {deleted:true};
  });
  app.get('/api/v1/tools',{preHandler:requireOwner},async req=>{
   if((req.query as any).limit===undefined)return {tools:(hub.db.prepare('SELECT tool.*,upstream.connection_id,upstream.name AS upstream_name,upstream.status AS upstream_status FROM tool JOIN upstream ON upstream.id=tool.upstream_id ORDER BY gateway_name').all() as ToolRow[]).map(parseTool)};
@@ -183,30 +235,63 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   return {items:rows.map(row=>q.include_metadata==='true'?parseTool(row):{...row,enabled:!!row.enabled}),total,next_offset:q.offset+q.limit<total?q.offset+q.limit:null};
  });
  app.post('/api/v1/tools/:id/approve',{preHandler:requireOwner},async req=>{const tool=getTool(identifier(req));if(hub.setting('import_requires_refresh:'+tool.upstream_id)==='true')fail('live_refresh_required',403);const b=body(req);if(!['read','write','delete'].includes(String(b.risk))||typeof b.enabled!=='boolean')fail('invalid_tool_approval');hub.db.prepare('UPDATE tool SET risk=?,enabled=?,approved_fingerprint=fingerprint,previous_metadata=NULL WHERE id=?').run(b.risk,b.enabled?1:0,tool.id);hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);audit('tool.approve',tool.id);return {tool:parseTool(getTool(tool.id))};});
- app.post('/api/v1/approvals',{preHandler:requireOwner},async req=>{const b=body(req);if(typeof b.client_id!=='string'||typeof b.tool_id!=='string'||!b.arguments||typeof b.arguments!=='object'||Array.isArray(b.arguments))fail('invalid_approval');const tool=getTool(b.tool_id);const c=hub.db.prepare('SELECT * FROM client WHERE id=?').get(b.client_id) as ClientRow|undefined;if(!c)fail('invalid_client');authorization(c,tool);if(!['write','delete'].includes(tool.risk))fail('approval_not_required');const schema=JSON.parse(tool.input_schema);if(!schemaValidator(schema).compile(schema)(b.arguments))fail('invalid_arguments');const ttl=Number(b.ttl_seconds??120);if(!Number.isInteger(ttl)||ttl<1||ttl>300)fail('invalid_approval_ttl');const id=randomUUID();hub.db.prepare('INSERT INTO approval VALUES(?,?,?,?,?,NULL)').run(id,c.id,tool.id,argumentHash(b.arguments),Date.now()+ttl*1000);audit('approval.create',id);return {approval_id:id};});
+ app.post('/api/v1/approvals',{preHandler:requireOwner},async req=>{const b=body(req);if(typeof b.client_id!=='string'||typeof b.tool_id!=='string'||!b.arguments||typeof b.arguments!=='object'||Array.isArray(b.arguments))fail('invalid_approval');const tool=getTool(b.tool_id);const c=hub.db.prepare('SELECT * FROM client WHERE id=?').get(b.client_id) as ClientRow|undefined;if(!c)fail('invalid_client');const u=authorization(c,tool);if(!needsApproval(tool.risk,u))fail('approval_not_required');const schema=JSON.parse(tool.input_schema);if(!schemaValidator(schema).compile(schema)(b.arguments))fail('invalid_arguments');const ttl=Number(b.ttl_seconds??120);if(!Number.isInteger(ttl)||ttl<1||ttl>300)fail('invalid_approval_ttl');const id=randomUUID();hub.db.prepare('INSERT INTO approval VALUES(?,?,?,?,?,NULL)').run(id,c.id,tool.id,argumentHash(b.arguments),Date.now()+ttl*1000);audit('approval.create',id);return {approval_id:id};});
 
  async function invoke(req:FastifyRequest,name:string,args:Record<string,unknown>,approval:unknown,cancel:AbortSignal):Promise<CallToolResult>{
-  const start=Date.now();let principal='client';let resource='unknown';let release:(()=>void)|undefined;let timer:NodeJS.Timeout|undefined;let calledUpstream:string|undefined;
+  const start=Date.now();let principal='client',resource='unknown';let release:(()=>void)|undefined,timer:NodeJS.Timeout|undefined;
+  let u:Upstream|undefined,tool:ToolRow|undefined,denied:unknown,contacted=false,dispatched=false;const secrets:string[]=[];
+  const deadline=new AbortController(),revoked=new AbortController();
   try{
-   const c=hub.requireClient(req);principal=c.id;const tool=hub.db.prepare('SELECT * FROM tool WHERE gateway_name=?').get(name) as ToolRow|undefined;if(!tool)fail('policy_denied',403);resource=tool.id;
-   bounded(args);const u=authorization(c,tool);const schema=JSON.parse(tool.input_schema);if(!schemaValidator(schema).compile(schema)(args))fail('invalid_arguments');release=lock(u);
-   const revoked=new AbortController();const signal=AbortSignal.any([cancel,revoked.signal,AbortSignal.timeout(u.timeout_ms)]);
-   timer=setInterval(()=>{try{authorization(c,tool);}catch{revoked.abort();}},50);timer.unref();
-   const execute=async(call:()=>Promise<CallToolResult>,secrets:string[]):Promise<CallToolResult>=>{
-    authorization(hub.requireClient(req),tool);signal.throwIfAborted();
-    if(tool.risk!=='read'){
-     if(typeof approval!=='string')fail('approval_required',403);
-     const consumed=hub.db.prepare('UPDATE approval SET used_at=? WHERE id=? AND client_id=? AND tool_id=? AND arguments_hash=? AND expires_at>? AND used_at IS NULL').run(Date.now(),approval,c.id,tool.id,argumentHash(args),Date.now());if(consumed.changes!==1)fail('approval_required',403);
+   const c=hub.requireClient(req);principal=c.id;const row=hub.db.prepare('SELECT * FROM tool WHERE gateway_name=?').get(name) as ToolRow|undefined;if(!row)throw new CallError('tool_unavailable');tool=row;resource=row.id;
+   bounded(args);const server=authorization(c,row);const schema=JSON.parse(row.input_schema),validate=schemaValidator(schema).compile(schema);
+   if(!validate(args)){const detail=(validate.errors??[]).slice(0,3).map(error=>`${error.instancePath||'/'} ${error.message}`).join('; ').slice(0,300);throw new CallError('invalid_arguments',`${callMessages.invalid_arguments} ${detail}`.trim());}
+   if(needsApproval(row.risk,server)&&typeof approval!=='string')throw new CallError('approval_required');
+   release=beginCall(server);u=server;
+   const deadlineTimer=setTimeout(()=>deadline.abort(),server.timeout_ms);
+   const signal=AbortSignal.any([cancel,revoked.signal,deadline.signal]);
+   timer=setInterval(()=>{try{authorization(c,row);}catch(error){denied=error;revoked.abort();}},50);timer.unref();
+   const execute=async(call:()=>Promise<CallToolResult>,known:string[]):Promise<CallToolResult>=>{
+    secrets.push(...known);const fresh=authorization(hub.requireClient(req),row);signal.throwIfAborted();
+    if(needsApproval(row.risk,fresh)){
+     const consumed=typeof approval==='string'?hub.db.prepare('UPDATE approval SET used_at=? WHERE id=? AND client_id=? AND tool_id=? AND arguments_hash=? AND expires_at>? AND used_at IS NULL').run(Date.now(),approval,c.id,row.id,argumentHash(args),Date.now()).changes:0;if(consumed!==1)throw new CallError('approval_required');
     }
-    calledUpstream=u.id;const output=await cancellable(call(),signal);
-    authorization(hub.requireClient(req),tool);signal.throwIfAborted();bounded(output,1_048_576);
+    dispatched=true;const output=await cancellable(call(),signal);
+    authorization(hub.requireClient(req),row);signal.throwIfAborted();bounded(output,1_048_576);
     const incoming=req.headers.authorization?.replace(/^Bearer /i,'')??'';
-    failures.delete(u.id);return redact(output,[...secrets,incoming]) as CallToolResult;
+    return redact(output,[...secrets,incoming]) as CallToolResult;
    };
-   const native=hub as NativeHub;let result:CallToolResult;
-   if(u.url.startsWith('native://')){const resolver=(hub as Hub & {resolveConnectionCredential?:(id:string)=>Promise<Record<string,unknown>>}).resolveConnectionCredential;const connection=hub.db.prepare('SELECT credential FROM connection WHERE id=?').get(u.connection_id) as {credential:string};const data=resolver?await cancellable(resolver.call(hub,u.connection_id!),signal):JSON.parse(hub.open(connection.credential,'connection:'+u.connection_id));const secrets=[data.secret,data.access_token,data.refresh_token].filter((value):value is string=>typeof value==='string');result=await execute(()=>native.nativeCall!(u.connection_id!,tool.name,args,signal),secrets);}
-   else result=await connected(u,signal,(client,secret)=>execute(()=>client.callTool({name:tool.name,arguments:args},{signal,timeout:u.timeout_ms,maxTotalTimeout:u.timeout_ms,toolDefinition:{...toolDefinition(tool),name:tool.name}}),[secret]));audit('tool.call',resource,'success',undefined,principal,Date.now()-start);return result;
-  }catch(error){calledUpstream??=(error as {upstream_id?:string})?.upstream_id;if(calledUpstream){const count=(failures.get(calledUpstream)??0)+1;failures.set(calledUpstream,count);if(count>=3||(resource!=='unknown'&&getTool(resource).risk!=='read')){hub.db.prepare("UPDATE upstream SET status='error' WHERE id=? AND status='active'").run(calledUpstream);audit('upstream.circuit_open',calledUpstream,'quarantined','repeated_or_uncertain_failure');}}audit('tool.call',resource,calledUpstream?'failure':'denied',calledUpstream?'upstream_outcome_unknown':'policy_or_upstream_failure',principal,Date.now()-start);return protocolFail();}finally{if(timer)clearInterval(timer);release?.();}
+   try{
+    const native=hub as NativeHub;let result:CallToolResult;
+    if(server.url.startsWith('native://')){const resolver=(hub as Hub & {resolveConnectionCredential?:(id:string)=>Promise<Record<string,unknown>>}).resolveConnectionCredential;const connection=hub.db.prepare('SELECT credential FROM connection WHERE id=?').get(server.connection_id) as {credential:string};const data=resolver?await cancellable(resolver.call(hub,server.connection_id!),signal):JSON.parse(hub.open(connection.credential,'connection:'+server.connection_id));const known=[data.secret,data.access_token,data.refresh_token].filter((value):value is string=>typeof value==='string');result=await execute(()=>native.nativeCall!(server.connection_id!,row.name,args,signal),known);}
+    else{contacted=true;result=await connected(server,signal,(client,secret)=>execute(()=>client.callTool({name:row.name,arguments:args},{signal,timeout:server.timeout_ms,maxTotalTimeout:server.timeout_ms,toolDefinition:{...toolDefinition(row),name:row.name}}),[secret]));}
+    breakers.delete(server.id);audit('tool.call',resource,'success',undefined,principal,Date.now()-start);return result;
+   }finally{clearTimeout(deadlineTimer);}
+  }catch(error){
+   const {code,message,failed,alive}=describe(error,{cancelled:cancel.aborted,denied,late:deadline.signal.aborted,contacted,dispatched,risk:tool?.risk});
+   if(u&&failed)serverFailed(u.id);else if(u&&alive)breakers.delete(u.id);
+   audit('tool.call',resource,dispatched||failed?'failure':'denied',code,principal,Date.now()-start);
+   const incoming=req.headers.authorization?.replace(/^Bearer /i,'')??'';
+   throw new ProtocolError(-32000,redact(message,[...secrets,incoming]) as string,{code});
+  }finally{if(timer)clearInterval(timer);release?.();}
+ }
+ // Turns any failure into a controlled code; `failed` counts against the server, `alive` clears its failure count.
+ function describe(error:unknown,state:{cancelled:boolean;denied:unknown;late:boolean;contacted:boolean;dispatched:boolean;risk?:string}):{code:CallCode;message:string;failed:boolean;alive:boolean}{
+  const result=(code:CallCode,failed=false,alive=false,message:string=callMessages[code])=>({code,message,failed,alive});
+  if(error instanceof CallError)return result(error.code,false,false,error.message);
+  const unsure=state.dispatched&&state.risk!=='read';
+  if(UpstreamProtocolError.isInstance(error))return result('upstream_error',false,true,error.message.slice(0,500)||callMessages.upstream_error);
+  if(state.cancelled)return result(unsure?'outcome_unknown':'cancelled');
+  const cause=(state.denied??error) as {message?:string;statusCode?:number;status?:number;cause?:{message?:string}};
+  if(cause.message==='gateway_stopped')return result(unsure?'outcome_unknown':'gateway_stopped');
+  if(state.denied||cause.message==='policy_denied')return result(unsure?'outcome_unknown':'tool_unavailable');
+  if(['payload_too_large','response_too_large'].includes(cause.message??'')||cause.cause?.message==='response_too_large')return result(unsure?'outcome_unknown':state.dispatched?'response_too_large':'invalid_arguments',false,state.dispatched);
+  if(state.late||(SdkError.isInstance(error)&&error.code===SdkErrorCode.RequestTimeout))return result(unsure?'outcome_unknown':'timeout',true);
+  const status=cause.statusCode??cause.status;
+  if(status===401||status===403||['connection_unavailable','invalid_connection','upstream_auth_required','credential_origin_mismatch'].includes(cause.message??''))return result(!state.contacted&&!state.dispatched&&status===401?'tool_unavailable':'server_auth_required');
+  if(cause.message==='payload_too_deep')return result(unsure?'outcome_unknown':state.dispatched?'upstream_error':'invalid_arguments');
+  // Native providers answered with a client error, such as a missing repository.
+  if(status!==undefined&&status>=400&&status<500&&state.dispatched)return result('upstream_error',false,true);
+  return result(unsure?'outcome_unknown':'server_unavailable',true);
  }
  app.route({method:['GET','POST','DELETE'],url:'/mcp',handler:async(req,reply)=>{
   const gatewayClient=()=>{const client=hub.requireClient(req,{allowEmergencyStop:true});if(stopped()&&!JSON.parse(client.management_scopes??'[]').length)hub.requireClient(req);return client;};

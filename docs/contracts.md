@@ -14,14 +14,14 @@ Database tables are defined in `src/core.ts`. All opaque IDs are UUID strings un
 - `management_client(id TEXT PRIMARY KEY, name TEXT, scopes TEXT JSON array, token_hash TEXT UNIQUE, status TEXT, expires_at INTEGER NOT NULL, created_at INTEGER, last_used INTEGER)`; separate configuration-administration tokens, never ordinary gateway tokens.
 - `connection(id TEXT PRIMARY KEY, provider TEXT, alias TEXT UNIQUE, status TEXT, identity TEXT, scopes TEXT JSON array, credential TEXT encrypted, config TEXT JSON object, expires_at INTEGER, created_at INTEGER)`.
 - `oauth_state(id TEXT PRIMARY KEY, connection_id TEXT, verifier TEXT encrypted, session_id TEXT, expires_at INTEGER)`.
-- `upstream(id TEXT PRIMARY KEY, name TEXT, url TEXT, connection_id TEXT REFERENCES connection, status TEXT, allowed_private_ips TEXT JSON array, timeout_ms INTEGER, created_at INTEGER)`.
+- `upstream(id TEXT PRIMARY KEY, name TEXT, url TEXT, connection_id TEXT REFERENCES connection, status TEXT, allowed_private_ips TEXT JSON array, timeout_ms INTEGER, created_at INTEGER, write_policy TEXT)`; `write_policy` is `approve` (default) or `allow`.
 - `tool(id TEXT PRIMARY KEY, upstream_id TEXT REFERENCES upstream ON DELETE CASCADE, name TEXT, gateway_name TEXT UNIQUE, description TEXT, input_schema TEXT JSON, annotations TEXT JSON, fingerprint TEXT, approved_fingerprint TEXT, risk TEXT, enabled INTEGER, UNIQUE(upstream_id,name))`.
-- `profile_grant(profile_id TEXT REFERENCES profile ON DELETE CASCADE, tool_id TEXT REFERENCES tool ON DELETE CASCADE, connection_id TEXT REFERENCES connection ON DELETE RESTRICT, action_class TEXT, PRIMARY KEY(profile_id,tool_id))`. Connection IDs must match the tool's upstream connection. Read, write, delete are owner-assigned classifications. Write/delete require explicit grants and a one-use approval record.
+- `profile_grant(profile_id TEXT REFERENCES profile ON DELETE CASCADE, tool_id TEXT REFERENCES tool ON DELETE CASCADE, connection_id TEXT REFERENCES connection ON DELETE RESTRICT, action_class TEXT, PRIMARY KEY(profile_id,tool_id))`. Connection IDs must match the tool's upstream connection. Read, write, delete are owner-assigned classifications. Write/delete require explicit grants. Delete always needs a one-use approval record; Write needs one unless the server's `write_policy` is `allow`.
 - `approval(id TEXT PRIMARY KEY, client_id TEXT, tool_id TEXT, arguments_hash TEXT, expires_at INTEGER, used_at INTEGER)`.
 - `audit_event(id TEXT PRIMARY KEY, ts INTEGER, principal TEXT, action TEXT, resource TEXT, outcome TEXT, detail TEXT, latency_ms INTEGER, profile_id TEXT, account_id TEXT, account_alias TEXT)`; detail contains controlled codes only. Profile/account fields support indexed audit filters and historical alias search.
 - `skill(id TEXT PRIMARY KEY, name TEXT, source TEXT, digest TEXT, content TEXT JSON file map, approved INTEGER, created_at INTEGER)`.
 - `settings(key TEXT PRIMARY KEY, value TEXT)`.
-- `schema_migration(version INTEGER PRIMARY KEY, applied_at INTEGER)`; current schema version 4. Every upgrade runs in a transaction after checkpointing and writing a mode-0600 pre-migration SQLite copy.
+- `schema_migration(version INTEGER PRIMARY KEY, applied_at INTEGER)`; current schema version 5. Every upgrade runs in a transaction after checkpointing and writing a mode-0600 pre-migration SQLite copy.
 
 ## Core types
 
@@ -49,7 +49,7 @@ Database tables are defined in `src/core.ts`. All opaque IDs are UUID strings un
 - `DELETE /api/v1/profiles/:id` accepts optional `{replacement_profile_id}`. Built-in default deletion is refused. Bound clients require an explicit different existing replacement; reassignment, pending-approval removal, profile/grant deletion and audit are atomic. Client tokens and revoked status are preserved; replacement grants are not changed.
 - `GET|POST /api/v1/clients`; POST `{name,kind,profile_id,ttl_days?,management_scopes?,password?,totp?}` returns `{client,token}` once. Nonempty management scopes require authenticated owner step-up before insertion. Public client metadata returns parsed management scopes, never token hashes.
 - `POST /api/v1/clients/:id/revoke`, `POST /api/v1/clients/:id/rotate` returns `{token}` once. Rotation of management-enabled clients requires owner step-up `{password,totp?}` and cannot be delegated through management tools. Issuance/rotation are limited to 8 requests/minute.
-- `GET /api/v1/clients/:id/config?kind=codex|claude|cursor|gemini` returns `{snippet,instructions}` with environment-variable token reference, never a stored secret.
+- `GET /api/v1/clients/:id/config?kind=codex|claude|cursor|gemini|hermes|opencode|pi|other` returns `{snippet,path,instructions}` with environment-variable token reference, never a stored secret.
 - `GET|POST /api/v1/connections`; POST `{provider,alias,secret?,identity?,scopes?,config?}`. Generic header credentials use provider `api_key` or `bearer`; config contains `header_name` only for API key, plus optional `allowed_origin`.
 - `PATCH /api/v1/connections/:id` body alias/secret update; `POST /api/v1/connections/:id/revoke`.
 - `POST /api/v1/connections/:id/oauth/start` returns `{authorization_url}`; callback `GET /oauth/callback/:provider`.
@@ -77,7 +77,9 @@ Database tables are defined in `src/core.ts`. All opaque IDs are UUID strings un
 
 ## Bulk server tool approval
 
-`POST /api/v1/upstreams/:id/auto-approve-tools` requires the owner session, CSRF protection and body `{trust_server:true}`. It performs live discovery, approves only currently advertised tools, and activates that server. Explicit destructive hints map to Delete, explicit read-only hints to Read, and missing/unclear hints to Write. Destructive wins if both hints are set. Existing classifications for current tools are replaced only by this explicit owner action.
+`POST /api/v1/upstreams/:id/auto-approve-tools` requires the owner session, CSRF protection and body `{trust_server:true,allow_writes?}`. It performs live discovery, approves only currently advertised tools, and activates that server. Explicit destructive hints map to Delete, explicit read-only hints to Read, and other tools to Write; a tool without either hint is Delete when its name contains a destructive word. Destructive wins if both hints are set. Existing classifications for current tools are replaced only by this explicit owner action.
+
+`allow_writes:true` sets the server's `write_policy` to `allow`, `false` sets `approve`, and omitting it keeps the current policy. `PATCH /api/v1/upstreams/:id` accepts `write_policy` as well. Only an owner session can set `allow`; delegated management calls are refused. Changing the URL or connection resets the policy to `approve` unless the same owner request sets it. Changing only the name, timeout or policy keeps the server active.
 
 Approval, fingerprint pinning, pending-approval invalidation, server activation and audit records are committed in one transaction per server. Changed server configuration during discovery aborts approval. No profile grant is created or changed. Removed tools stay disabled. Later discovery still quarantines changed metadata; no permanent automatic trust mode is stored.
 

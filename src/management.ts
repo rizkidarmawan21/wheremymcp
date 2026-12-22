@@ -3,6 +3,7 @@ import type {FastifyInstance,FastifyRequest,HTTPMethods} from 'fastify';
 import {Server,createMcpHandler,type Tool,type CallToolResult} from '@modelcontextprotocol/server';
 import {z} from 'zod';
 import {Hub,hashToken,httpError,type OwnerGuard} from './core.js';
+import {clientKinds} from './clients.js';
 
 type Scope='read'|'write'|'delete';
 type CredentialSource='client'|'legacy';
@@ -45,6 +46,7 @@ export function isManagementDispatch(hub:Hub,request:FastifyRequest):boolean{
  if(!context||request.method!==context.method||request.url!==context.url)throw httpError(403,'Invalid management dispatch');
  authorize(hub,context);dispatchRequests.set(request,context);return true;
 }
+export function isDelegated(request:FastifyRequest):boolean{return dispatchRequests.has(request);}
 export function withManagementAudit<T>(hub:Hub,request:FastifyRequest,work:()=>T):T{
  const context=dispatchRequests.get(request);return context?hub.withAuditPrincipal('management:'+context.id,work):work();
 }
@@ -89,10 +91,10 @@ const operations:Operation[]=[
   }},
  {name:'profile_delete',scope:'delete',description:'Delete a custom profile and its grants. Default cannot be deleted. If clients use it, supply an explicit replacement profile.',schema:z.object({id,replacement_profile_id:id.optional(),confirm:z.literal(true)}).strict(),method:'DELETE',url:target('profiles'),body:input=>input.replacement_profile_id?{replacement_profile_id:input.replacement_profile_id}:undefined},
  {name:'clients_list',scope:'read',description:'List agent clients and token status without returning tokens or hashes.',schema:empty,method:'GET',url:fixed('/api/v1/clients')},
- {name:'client_create',scope:'write',description:'Issue an agent client token bound to a profile. The secret token appears once in this tool result; keep the conversation private.',schema:z.object({name:z.string().trim().min(1).max(100),kind:z.enum(['codex','claude','cursor','gemini','hermes','other']),profile_id:id,ttl_days:z.number().int().min(1).max(3650).optional()}).strict(),method:'POST',url:fixed('/api/v1/clients'),body:input=>input},
+ {name:'client_create',scope:'write',description:'Issue an agent client token bound to a profile. The secret token appears once in this tool result; keep the conversation private.',schema:z.object({name:z.string().trim().min(1).max(100),kind:z.enum(clientKinds),profile_id:id,ttl_days:z.number().int().min(1).max(3650).optional()}).strict(),method:'POST',url:fixed('/api/v1/clients'),body:input=>input},
  {name:'client_rotate',scope:'write',description:'Rotate an agent client token. Invalidates the old token immediately and returns the replacement secret once.',schema:z.object({id}).strict(),method:'POST',url:target('clients','/rotate')},
  {name:'client_revoke',scope:'delete',description:'Revoke an agent client token and its pending approvals. Requires explicit confirmation.',schema:z.object({id,confirm:z.literal(true)}).strict(),method:'POST',url:target('clients','/revoke')},
- {name:'client_config',scope:'read',description:'Generate a credential-free client configuration snippet for an existing agent client.',schema:z.object({id,kind:z.enum(['codex','claude','cursor','gemini','hermes','other']).default('codex')}).strict(),method:'GET',url:input=>target('clients','/config')(input)+'?kind='+encodeURIComponent(input.kind)},
+ {name:'client_config',scope:'read',description:'Generate a credential-free client configuration snippet for an existing agent client.',schema:z.object({id,kind:z.enum(clientKinds).default('codex')}).strict(),method:'GET',url:input=>target('clients','/config')(input)+'?kind='+encodeURIComponent(input.kind)},
  {name:'audit_list',scope:'read',description:'Read bounded audit events without tool arguments, results or secrets.',schema:z.object({limit:z.number().int().min(1).max(100).default(25),cursor:z.string().max(256).optional(),principal:z.string().max(160).optional()}).strict(),method:'GET',url:input=>'/api/v1/audit?'+new URLSearchParams(Object.fromEntries(Object.entries(input).map(([k,v])=>[k,String(v)]))).toString()},
 ];
 

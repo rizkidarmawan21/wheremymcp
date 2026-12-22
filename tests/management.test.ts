@@ -49,6 +49,11 @@ test('management creates a server, bulk grants access and issues a working agent
  const f=await fixture(t),issued=await f.issue(['read','write','delete']),manager=await f.connect(issued.token);
  const server=value(await manager.callTool({name:'server_create',arguments:{name:'Managed MCP',url:`http://127.0.0.1:${(upstream.address() as any).port}/mcp`,allowed_private_ips:['127.0.0.1']}})).upstream;
  const approved=value(await manager.callTool({name:'server_auto_approve',arguments:{id:server.id,trust_server:true}}));assert.equal(approved.approved,2);
+ for(const [name,args] of [['server_auto_approve',{id:server.id,trust_server:true,allow_writes:true}],['server_update',{id:server.id,write_policy:'allow'}]] as const)assert.equal((await manager.callTool({name,arguments:args})).isError,true);
+ assert.equal((await f.owner('PATCH',`/api/v1/upstreams/${server.id}`,{write_policy:'allow'})).json().upstream.write_policy,'allow');
+ value(await manager.callTool({name:'server_update',arguments:{id:server.id,name:'Managed MCP renamed'}}));assert.equal(f.hub.db.prepare('SELECT write_policy FROM upstream').pluck().get(),'allow');
+ value(await manager.callTool({name:'server_update',arguments:{id:server.id,url:server.url+'/'}}));assert.equal(f.hub.db.prepare('SELECT write_policy FROM upstream').pluck().get(),'approve','A delegated endpoint change must not inherit owner trust');
+ value(await manager.callTool({name:'server_update',arguments:{id:server.id,url:server.url}}));value(await manager.callTool({name:'server_auto_approve',arguments:{id:server.id,trust_server:true}}));
  const tools=value(await manager.callTool({name:'tools_list',arguments:{server_id:server.id,limit:1}}));assert.equal(tools.items.length,1);assert.equal(tools.total,2);assert.equal(tools.next_offset,1);
  const secondPage=value(await manager.callTool({name:'tools_list',arguments:{server_id:server.id,offset:1,limit:1,include_metadata:true}}));assert.equal(secondPage.items.length,1);assert.equal(secondPage.next_offset,null);assert.notEqual(secondPage.items[0].id,tools.items[0].id);assert.equal(typeof secondPage.items[0].input_schema,'object');
  const filtered=value(await manager.callTool({name:'tools_list',arguments:{search:'READ_PROJECT',limit:1}}));assert.equal(filtered.total,1);assert.equal(filtered.items[0].name,'read_project');assert.equal('input_schema' in filtered.items[0],false);
@@ -147,7 +152,7 @@ test('owner can issue one privileged client atomically, but delegated managers c
  const issued=response.json(),manager=await f.connect(issued.token,'/mcp');assert.equal((await manager.listTools()).tools.length,24);
  const legacy=await f.issue(['read','write']),legacyClient=await f.connect(legacy.token);
  assert.equal((await legacyClient.callTool({name:'client_rotate',arguments:{id:issued.client.id}})).isError,true);
- for(const kind of ['codex','claude','cursor','gemini','hermes','other']){
+ for(const kind of ['codex','claude','cursor','gemini','hermes','opencode','pi','other']){
   const config=(await f.owner('GET',`/api/v1/clients/${issued.client.id}/config?kind=${kind}`)).json();assert.ok(config.snippet.includes('/mcp'));assert.equal(config.snippet.includes('/mcp/manage'),false);assert.equal(config.snippet.includes(issued.token),false);
  }
  const metadata=await f.owner('GET','/api/v1/clients');assert.deepEqual(metadata.json().clients[0].management_scopes,['read','write','delete']);assert.equal(metadata.body.includes('token_hash'),false);
@@ -161,7 +166,7 @@ test('merged provider and management discovery paginates without duplicates and 
  f.hub.db.prepare("INSERT INTO upstream(id,name,url,status,created_at) VALUES('fixture','Fixture','https://example.invalid/mcp','active',0)").run();
  for(let i=0;i<65;i++){const id='fixture-'+i;f.hub.db.prepare(`INSERT INTO tool(id,upstream_id,name,gateway_name,input_schema,fingerprint,approved_fingerprint,risk,enabled) VALUES(?,'fixture',?,?,'{"type":"object"}','fp','fp','read',1)`).run(id,id,id);f.hub.db.prepare("INSERT INTO profile_grant VALUES(?,?,NULL,'read')").run(profileId,id);}
  const all=await c.listTools(),first=await c.listTools({cursor:'0'}),second=await c.listTools({cursor:first.nextCursor});assert.equal(all.tools.length,75);assert.equal(first.tools.length,64);assert.equal(second.tools.length,11);assert.equal(second.nextCursor,undefined);assert.equal(new Set([...first.tools,...second.tools].map(tool=>tool.name)).size,75);
- f.hub.setSetting('emergency_stop','true');assert.equal((await c.listTools()).tools.length,10);assert.equal(value(await c.callTool({name:'wheremymcp_manage_diagnostics_get',arguments:{}})).schema_version,4);await assert.rejects(c.callTool({name:'fixture-0',arguments:{}}));
+ f.hub.setSetting('emergency_stop','true');assert.equal((await c.listTools()).tools.length,10);assert.equal(value(await c.callTool({name:'wheremymcp_manage_diagnostics_get',arguments:{}})).schema_version,5);await assert.rejects(c.callTool({name:'fixture-0',arguments:{}}));
 });
 
 test('unified management issuance requires the owner second factor when MFA is enabled',async t=>{

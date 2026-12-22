@@ -15,7 +15,7 @@ Management tools are built in. Do not register WhereMyMCP as an upstream or add 
 2. For an existing client, choose **Edit management access**. For a new client, choose **Issue client token** and select the usual profile and client application.
 3. Set **Manage WhereMyMCP** to Read, Read + Write, or Read + Write + Delete. It starts off. Owner password and authenticator fields appear when permission is selected; MFA is required when enabled for the owner.
 4. Save. Existing clients keep their token, endpoint and profile grants. New client tokens appear once. Reload the MCP client to refresh its tool list.
-5. Use **Client config** for Codex, Claude, Cursor or Gemini output, or Hermes/other transport guidance. Every format references the same `/mcp` endpoint and `WHEREMYMCP_TOKEN`.
+5. Use **Client config** for the format of your client. Every format references the same `/mcp` endpoint and `WHEREMYMCP_TOKEN`.
 
 ```toml
 [mcp_servers.wheremymcp]
@@ -44,6 +44,8 @@ The table lists base operation names. On `/mcp`, names carry the `wheremymcp_man
 | Delete | `server_delete`, `profile_delete`, `client_revoke` |
 
 Write grants configuration-administrator authority over servers, profile access and ordinary agent credentials. A management agent can issue an ordinary client with a broad profile. This is intentional delegation; give Read to agents that should only inspect the instance. Management calls themselves do not use the ordinary gateway's one-use approvals. Ordinary agent write/delete calls still require those approvals.
+
+Management cannot set a server's write policy to `allow`; only the owner can, in the dashboard.
 
 `client_create` can issue only ordinary clients, and `client_rotate` can rotate only clients without management authority. They return the new ordinary token once, so the MCP client, conversation and tool-result logs can receive that secret. Only the owner can grant management access or rotate a management-enabled client. Connection reads never return provider credentials; client lists never return token hashes.
 

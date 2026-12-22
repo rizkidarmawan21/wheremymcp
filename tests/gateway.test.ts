@@ -3,27 +3,28 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import Fastify from 'fastify';
 import Database from 'better-sqlite3';
-import {Server,createMcpHandler} from '@modelcontextprotocol/server';
+import {Server,createMcpHandler,ProtocolError} from '@modelcontextprotocol/server';
 import {toNodeHandler} from '@modelcontextprotocol/node';
 import {Client,StreamableHTTPClientTransport} from '@modelcontextprotocol/client';
-import {registerGateway} from '../src/gateway/index.js';
+import {registerGateway,classifyRisk} from '../src/gateway/index.js';
+import {gatewayToolName} from '../src/names.js';
 
 async function fixture(t:any) {
  const db=new Database(':memory:');
  db.exec(`CREATE TABLE profile(id TEXT PRIMARY KEY); INSERT INTO profile VALUES('profile');
  CREATE TABLE client(id TEXT PRIMARY KEY,name TEXT,kind TEXT,profile_id TEXT,status TEXT,expires_at INTEGER,last_used INTEGER); INSERT INTO client VALUES('client','test','codex','profile','active',NULL,NULL);
  CREATE TABLE connection(id TEXT PRIMARY KEY,provider TEXT,alias TEXT,status TEXT,identity TEXT,scopes TEXT,credential TEXT,config TEXT,expires_at INTEGER,created_at INTEGER);
- CREATE TABLE upstream(id TEXT PRIMARY KEY,name TEXT,url TEXT,connection_id TEXT,status TEXT,allowed_private_ips TEXT,timeout_ms INTEGER,created_at INTEGER);
+ CREATE TABLE upstream(id TEXT PRIMARY KEY,name TEXT,url TEXT,connection_id TEXT,status TEXT,allowed_private_ips TEXT,timeout_ms INTEGER,created_at INTEGER,write_policy TEXT NOT NULL DEFAULT 'approve');
  CREATE TABLE tool(id TEXT PRIMARY KEY,upstream_id TEXT,name TEXT,gateway_name TEXT UNIQUE,description TEXT,input_schema TEXT,annotations TEXT,fingerprint TEXT,approved_fingerprint TEXT,risk TEXT,enabled INTEGER,previous_metadata TEXT,UNIQUE(upstream_id,name));
  CREATE TABLE profile_grant(profile_id TEXT,tool_id TEXT,connection_id TEXT,action_class TEXT,PRIMARY KEY(profile_id,tool_id));
  CREATE TABLE approval(id TEXT PRIMARY KEY,client_id TEXT,tool_id TEXT,arguments_hash TEXT,expires_at INTEGER,used_at INTEGER);`);
  let annotations:Record<string,unknown>={readOnlyHint:true};let advertised=true;let beforeList:(()=>void)|undefined;
  let description='Echo';let calls=0;let delay=0;let replyText:string|undefined;let inputSchema:any={type:'object',properties:{text:{type:'string'}},required:['text'],additionalProperties:false};const authHeaders:string[]=[];const events:any[]=[];const settings=new Map();
- let httpStatus=200;
+ let httpStatus=200;let rpcError='';let toolName='echo';
  const handler=createMcpHandler(()=>{
   const server=new Server({name:'fake',version:'1'},{capabilities:{tools:{}}});
-  server.setRequestHandler('tools/list',()=>{const hook=beforeList;beforeList=undefined;hook?.();return {tools:advertised?[{name:'echo',description,inputSchema,annotations}]:[]};});
-  server.setRequestHandler('tools/call',async req=>{calls++;if(delay)await new Promise(resolve=>setTimeout(resolve,delay));return {content:[{type:'text',text:replyText??String(req.params.arguments?.text)}]};});return server;
+  server.setRequestHandler('tools/list',()=>{const hook=beforeList;beforeList=undefined;hook?.();return {tools:advertised?[{name:toolName,description,inputSchema,annotations}]:[]};});
+  server.setRequestHandler('tools/call',async req=>{calls++;if(rpcError)throw new ProtocolError(-32000,rpcError);if(delay)await new Promise(resolve=>setTimeout(resolve,delay));return {content:[{type:'text',text:replyText??String(req.params.arguments?.text)}]};});return server;
  });
  const nodeHandler=toNodeHandler(handler);const upstream=createServer((req,res)=>{authHeaders.push(req.headers.authorization??'');if(httpStatus!==200){res.writeHead(httpStatus,{'content-type':'application/json'});res.end(JSON.stringify({error:'private-upstream-response-canary'}));return;}void nodeHandler(req,res);});
  await new Promise<void>(resolve=>upstream.listen(0,'127.0.0.1',resolve));
@@ -35,7 +36,7 @@ async function fixture(t:any) {
  const api=async(method:string,path:string,body?:any)=>{const res=await app.inject({method:method as any,url:path,headers:{'x-owner':'yes'},payload:body});assert.ok(res.statusCode<300,res.body);return res.json();};
  const add=async(connection_id?:string)=>{const {upstream:u}=await api('POST','/api/v1/upstreams',{name:'same-name',url:`http://127.0.0.1:${(upstream.address() as any).port}/mcp`,allowed_private_ips:['127.0.0.1'],connection_id});await api('POST',`/api/v1/upstreams/${u.id}/refresh`);await api('POST',`/api/v1/upstreams/${u.id}/approve`);return u;};
  const client=async(mode:any='auto')=>{const c=new Client({name:'test',version:'1'},{versionNegotiation:{mode}});await c.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${(app.server.address() as any).port}/mcp`),{requestInit:{headers:{authorization:'Bearer agent-secret'}}}));t.after(()=>c.close());return c;};
- return {db,app,hub,api,add,client,settings,events,authHeaders,setHttpStatus:(value:number)=>{httpStatus=value;},beforeNextList:(callback:()=>void)=>{beforeList=callback;},setAnnotations:(value:Record<string,unknown>)=>{annotations=value;},setAdvertised:(value:boolean)=>{advertised=value;},setDelay:(n:number)=>{delay=n;},setReply:(s:string)=>{replyText=s;},setSchema:(schema:any)=>{inputSchema=schema;},getCalls:()=>calls,setDescription:(s:string)=>{description=s;}};
+ return {db,app,hub,api,add,client,settings,events,authHeaders,setHttpStatus:(value:number)=>{httpStatus=value;},beforeNextList:(callback:()=>void)=>{beforeList=callback;},setRpcError:(value:string)=>{rpcError=value;},setToolName:(value:string)=>{toolName=value;},setAnnotations:(value:Record<string,unknown>)=>{annotations=value;},setAdvertised:(value:boolean)=>{advertised=value;},setDelay:(n:number)=>{delay=n;},setReply:(s:string)=>{replyText=s;},setSchema:(schema:any)=>{inputSchema=schema;},getCalls:()=>calls,setDescription:(s:string)=>{description=s;}};
 }
 
 test('official modern and legacy clients obey deny-default, namespace, fresh grants and drift quarantine',async t=>{
@@ -98,7 +99,7 @@ test('native provider adapters retain namespace, deny-default, approval and invo
  const f=await fixture(t);f.db.prepare('INSERT INTO connection VALUES(?,?,?,?,?,?,?,?,?,?)').run('native-account','github','work','active',null,'[]',JSON.stringify({secret:'native-secret'}),'{}',null,Date.now());
  let calls=0;f.hub.nativeTools=async()=>[{name:'create_issue',description:'Create an issue',inputSchema:{type:'object',properties:{title:{type:'string'}},required:['title'],additionalProperties:false}}];
  f.hub.nativeCall=async(connection:string,name:string,args:any,signal:AbortSignal)=>{assert.equal(connection,'native-account');assert.equal(name,'create_issue');assert.equal(signal.aborted,false);calls++;return {content:[{type:'text',text:args.title}]};};
- f.db.prepare('INSERT INTO upstream VALUES(?,?,?,?,?,?,?,?)').run('native-upstream','GitHub work','native://github/native-account','native-account','registered','[]',1000,Date.now());
+ f.db.prepare('INSERT INTO upstream(id,name,url,connection_id,status,allowed_private_ips,timeout_ms,created_at) VALUES(?,?,?,?,?,?,?,?)').run('native-upstream','GitHub work','native://github/native-account','native-account','registered','[]',1000,Date.now());
  await f.api('POST','/api/v1/upstreams/native-upstream/refresh');await f.api('POST','/api/v1/upstreams/native-upstream/approve');const tool=(await f.api('GET','/api/v1/tools')).tools[0];
  const c=await f.client();assert.equal((await c.listTools()).tools.length,0);
  await f.api('POST',`/api/v1/tools/${tool.id}/approve`,{risk:'write',enabled:true});f.db.prepare('INSERT INTO profile_grant VALUES(?,?,?,?)').run('profile',tool.id,'native-account','write');
@@ -112,7 +113,7 @@ test('gateway routes integrate with the production Hub schema, client auth and a
  const profile=(hub.db.prepare('SELECT id FROM profile WHERE is_default=1').get() as any).id;
  hub.db.prepare('INSERT INTO client(id,name,kind,profile_id,token_hash,status,created_at) VALUES(?,?,?,?,?,?,?)').run('real-client','Real','codex',profile,hashToken('real-client-token'),'active',Date.now());
  hub.db.prepare('INSERT INTO connection(id,provider,alias,status,credential,created_at) VALUES(?,?,?,?,?,?)').run('real-connection','github','work','connected',hub.seal(JSON.stringify({secret:'stored-encrypted'}),'connection:real-connection'),Date.now());
- hub.db.prepare('INSERT INTO upstream VALUES(?,?,?,?,?,?,?,?)').run('real-upstream','Native','native://github/real-connection','real-connection','registered','[]',1000,Date.now());
+ hub.db.prepare('INSERT INTO upstream(id,name,url,connection_id,status,allowed_private_ips,timeout_ms,created_at) VALUES(?,?,?,?,?,?,?,?)').run('real-upstream','Native','native://github/real-connection','real-connection','registered','[]',1000,Date.now());
  (hub as any).nativeTools=async()=>[{name:'read',description:'Read',inputSchema:{type:'object',properties:{},additionalProperties:false}}];(hub as any).nativeCall=async()=>({content:[{type:'text',text:'verified'}]});
  await registerGateway(app,hub,async()=>{});await app.listen({host:'127.0.0.1',port:0});
  let response=await app.inject({method:'POST',url:'/api/v1/upstreams/real-upstream/refresh'});assert.equal(response.statusCode,200,response.body);
@@ -192,4 +193,83 @@ test('upstream HTTP authentication failures become safe actionable discovery cod
   const result=await f.app.inject({method:'POST',url:`/api/v1/upstreams/${u.id}/auto-approve-tools`,headers:{'x-owner':'yes'},payload:{trust_server:true}});
   assert.equal(result.statusCode,403,result.body);assert.equal(result.json().message,'upstream_auth_required');assert.equal(result.body.includes('private-upstream-response-canary'),false);
  }
+});
+
+
+const ready=async(f:any,risk:string,policy?:string)=>{
+ const u=await f.add(),tool=(await f.api('GET','/api/v1/tools')).tools.find((row:any)=>row.upstream_id===u.id);
+ await f.api('POST',`/api/v1/tools/${tool.id}/approve`,{risk,enabled:true});f.db.prepare('INSERT INTO profile_grant VALUES(?,?,NULL,?)').run('profile',tool.id,risk);
+ if(policy)await f.api('PATCH',`/api/v1/upstreams/${u.id}`,{write_policy:policy});
+ return {u,tool,status:()=>f.db.prepare('SELECT status FROM upstream WHERE id=?').pluck().get(u.id)};
+};
+const codeOf=async(call:Promise<unknown>)=>{try{await call;}catch(error){return (error as any).data?.code;}return 'success';};
+
+test('trusted servers run writes directly while deletes still need one-use approval',async t=>{
+ const f=await fixture(t),{u,tool,status}=await ready(f,'write'),c=await f.client(),call=()=>c.callTool({name:tool.gateway_name,arguments:{text:'x'}});
+ assert.equal(await codeOf(call()),'approval_required');assert.equal(f.getCalls(),0);
+ await f.api('PATCH',`/api/v1/upstreams/${u.id}`,{write_policy:'allow'});assert.equal(status(),'active','Policy edits must not take the server out of service');
+ assert.equal(await codeOf(call()),'success');assert.equal(f.getCalls(),1);
+ const unneeded=await f.app.inject({method:'POST',url:'/api/v1/approvals',headers:{'x-owner':'yes'},payload:{client_id:'client',tool_id:tool.id,arguments:{text:'x'}}});assert.match(unneeded.body,/approval_not_required/);
+ await f.api('POST',`/api/v1/tools/${tool.id}/approve`,{risk:'delete',enabled:true});f.db.prepare("UPDATE profile_grant SET action_class='delete'").run();
+ assert.equal(await codeOf(call()),'approval_required');assert.equal(f.getCalls(),1);
+ const {approval_id}=await f.api('POST','/api/v1/approvals',{client_id:'client',tool_id:tool.id,arguments:{text:'x'}});
+ assert.equal(await codeOf(c.callTool({name:tool.gateway_name,arguments:{text:'x'},_meta:{wheremymcp_approval_id:approval_id}})),'success');
+ const moved=await f.api('PATCH',`/api/v1/upstreams/${u.id}`,{url:u.url+'?'.replace('?','/'),allowed_private_ips:['127.0.0.1']});
+ assert.equal(moved.upstream.write_policy,'approve','A new endpoint must not inherit trust');assert.equal(moved.upstream.status,'registered');
+});
+
+test('a policy change to approve during connection setup stops the write',async t=>{
+ const f=await fixture(t);f.db.prepare('INSERT INTO connection VALUES(?,?,?,?,?,?,?,?,?,?)').run('connection','bearer','a','active',null,'[]','{}','{}',null,0);
+ const {u,tool}=await ready(f,'write','allow');f.db.prepare("UPDATE upstream SET connection_id='connection'").run();f.db.prepare("UPDATE profile_grant SET connection_id='connection'").run();
+ f.hub.resolveConnectionCredential=async()=>{f.db.prepare("UPDATE upstream SET write_policy='approve' WHERE id=?").run(u.id);return {secret:'s'};};
+ const c=await f.client();assert.equal(await codeOf(c.callTool({name:tool.gateway_name,arguments:{text:'x'}})),'approval_required');assert.equal(f.getCalls(),0);
+});
+
+test('bulk approval sets write policy only when asked and recognises destructive names',async t=>{
+ const f=await fixture(t);f.setAnnotations({});f.setToolName('deleteNote');const u=await f.add(),path=`/api/v1/upstreams/${u.id}/auto-approve-tools`,policy=()=>f.db.prepare('SELECT write_policy FROM upstream WHERE id=?').pluck().get(u.id);
+ assert.equal((await f.api('POST',path,{trust_server:true})).risk_counts.delete,1);assert.equal(policy(),'approve');
+ await f.api('POST',path,{trust_server:true,allow_writes:true});assert.equal(policy(),'allow');
+ await f.api('POST',path,{trust_server:true});assert.equal(policy(),'allow');
+ await f.api('POST',path,{trust_server:true,allow_writes:false});assert.equal(policy(),'approve');
+ assert.equal(classifyRisk('repo.remove-file',{}),'delete');assert.equal(classifyRisk('HTTPPurge',{}),'delete');
+ assert.equal(classifyRisk('undeleted_list',{}),'write');assert.equal(classifyRisk('delete_note',{destructiveHint:false}),'write');assert.equal(classifyRisk('delete_log',{readOnlyHint:true}),'read');
+});
+
+test('eight calls run in parallel on one server and the ninth is told to retry',async t=>{
+ const f=await fixture(t),{tool,u}=await ready(f,'read'),c=await f.client();f.setDelay(400);
+ const codes=await Promise.all(Array.from({length:9},(_,i)=>codeOf(c.callTool({name:tool.gateway_name,arguments:{text:String(i)}}))));
+ assert.deepEqual(codes.sort(),['server_busy',...Array(8).fill('success')]);
+ const slow=codeOf(c.callTool({name:tool.gateway_name,arguments:{text:'slow'}}));await f.api('POST',`/api/v1/upstreams/${u.id}/refresh`);assert.equal(await slow,'success','Discovery must not block running calls');
+});
+
+test('outages pause a server briefly and recover without owner action',async t=>{
+ const f=await fixture(t),{tool,u,status}=await ready(f,'read'),c=await f.client(),call=()=>codeOf(c.callTool({name:tool.gateway_name,arguments:{text:'x'}}));
+ f.setRpcError('Note not found');for(let i=0;i<6;i++)assert.equal(await call(),'upstream_error');f.setRpcError('');
+ assert.equal(await call(),'success','Answers with an error mean the server is alive');
+ f.setHttpStatus(500);for(let i=0;i<5;i++)assert.equal(await call(),'server_unavailable');
+ assert.equal((await f.app.inject({method:'POST',url:`/api/v1/upstreams/${u.id}/refresh`,headers:{'x-owner':'yes'}})).statusCode,502);
+ assert.equal(status(),'active');f.setHttpStatus(200);const before=f.authHeaders.length;assert.equal(await call(),'server_unavailable');assert.equal(f.authHeaders.length,before,'A paused server must not be contacted');
+ const real=Date.now;t.after(()=>{Date.now=real;});Date.now=()=>real()+31_000;assert.equal(await call(),'success');Date.now=real;assert.equal(await call(),'success');
+ f.setHttpStatus(401);assert.equal(await call(),'server_auth_required');assert.equal(status(),'active');
+});
+
+test('call failures carry safe codes, and uncertain writes say so',async t=>{
+ const f=await fixture(t);f.db.prepare('INSERT INTO connection VALUES(?,?,?,?,?,?,?,?,?,?)').run('connection','bearer','a','active',null,'[]',JSON.stringify({secret:'provider-secret'}),'{}',null,0);
+ await f.add('connection');const tool=(await f.api('GET','/api/v1/tools')).tools[0];await f.api('POST',`/api/v1/tools/${tool.id}/approve`,{risk:'write',enabled:true});f.db.prepare('INSERT INTO profile_grant VALUES(?,?,?,?)').run('profile',tool.id,'connection','write');
+ await f.api('PATCH',`/api/v1/upstreams/${tool.upstream_id}`,{write_policy:'allow',timeout_ms:300});const c=await f.client(),call=(args:any={text:'x'},name=tool.gateway_name)=>c.callTool({name,arguments:args});
+ assert.equal(await codeOf(call({},'missing__tool')),'tool_unavailable');
+ await assert.rejects(call({text:'x','private-canary':1}),(error:any)=>error.data.code==='invalid_arguments'&&!error.message.includes('private-canary'));
+ f.setRpcError('Rejected provider-secret');await assert.rejects(call(),(error:any)=>error.data.code==='upstream_error'&&/Rejected \[REDACTED\]/.test(error.message));f.setRpcError('');
+ f.setDelay(600);assert.equal(await codeOf(call()),'outcome_unknown');assert.equal(f.db.prepare('SELECT status FROM upstream').pluck().get(),'active');f.setDelay(0);
+ f.settings.set('emergency_stop','true');assert.equal(await codeOf(call()),'gateway_stopped');
+ assert.ok(f.events.some((event:any)=>event.action==='tool.call'&&event.detail==='outcome_unknown'));assert.ok(!JSON.stringify(f.events).includes('provider-secret'));
+});
+
+test('gateway tool names are readable, bounded, unique and never shadow management tools',()=>{
+ const used=new Set<string>(),name=(id:string,server:string,tool:string)=>{const value=gatewayToolName(id,server,tool,candidate=>used.has(candidate));used.add(value);assert.match(value,/^[A-Za-z0-9_-]{1,47}$/);return value;};
+ assert.equal(name('1','GitHub (work)','create_issue'),'github_work__create_issue');
+ assert.match(name('2','GitHub work','create_issue'),/^github_work__create_issue_[a-f0-9]{6}$/);
+ assert.equal(name('1','Docs','a.b'),'docs__a_b');assert.match(name('1','Docs','a_b'),/^docs__a_b_[a-f0-9]{6}$/);
+ assert.match(name('1','Docs','x'.repeat(128)),/_[a-f0-9]{6}$/);assert.equal(name('1','日本','search'),'server__search');
+ assert.ok(!name('1','WhereMyMCP manage','x').startsWith('wheremymcp_manage_'));
 });

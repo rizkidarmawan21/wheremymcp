@@ -112,7 +112,7 @@ export class ProviderManager {
   const req=definition.request(args);const allowed=providers[row.provider]!.origin;
   if(new URL(req.url).origin!==allowed)throw httpError(403,'Provider destination mismatch');
   const response=await this.fetcher(req.url,{method:req.method||'GET',headers:{authorization:`Bearer ${credential.secret||credential.access_token}`,'content-type':'application/json',accept:'application/json','user-agent':'WhereMyMCP/0.1',...(row.provider==='github'?{'x-github-api-version':'2022-11-28'}:{})},body:req.body?JSON.stringify(req.body):undefined,signal},{allowedOrigin:allowed,allowQuery:true,maxResponseBytes:2*1024*1024,timeoutMs:15000});
-  if(!response.ok){if(response.status===401)this.hub.db.prepare("UPDATE connection SET status='reauth_required' WHERE id=? AND status='connected' AND credential=?").run(id,current.credential);throw httpError(response.status===429?429:502,response.status===429?'Provider rate limit reached':'Provider request failed');}
+  if(!response.ok){if(response.status===401)this.hub.db.prepare("UPDATE connection SET status='reauth_required' WHERE id=? AND status='connected' AND credential=?").run(id,current.credential);throw httpError([401,429].includes(response.status)?response.status:response.status>=400&&response.status<500?422:502,response.status===429?'Provider rate limit reached':'Provider request failed');}
   const type=response.headers.get('content-type')||'';const data=type.includes('json')?await response.json():await response.text();
   if(typeof data==='object' && data && 'ok' in data && (data as any).ok===false)throw httpError(502,'Provider operation failed');
   return {content:[{type:'text' as const,text:typeof data==='string'?data:JSON.stringify(data)}]};

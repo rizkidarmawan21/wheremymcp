@@ -629,7 +629,7 @@ const renderers = {
     const profileRows = listOf(profiles, 'profiles');
     heading(target, 'clients', action('Issue client token', () => {
       if (!profileRows.length) { notify('Create a profile before issuing a client token.'); return; }
-      modal('Issue client token', clientAccessForm([{name: 'name', label: 'Client name', required: true, placeholder: 'e.g. codex-laptop'}, {name: 'kind', label: 'Client application', type: 'select', options: ['codex', 'claude', 'cursor', 'gemini', 'hermes', 'other']}, {name: 'profile_id', label: 'Bound profile', type: 'select', required: true, options: profileRows.map(item => ({value: item.id, label: item.name}))}, {name: 'ttl_days', label: 'Expires after days (optional)', type: 'number', min: 1, max: 3650, placeholder: 'e.g. 30'}], 'Issue token', async data => {
+      modal('Issue client token', clientAccessForm([{name: 'name', label: 'Client name', required: true, placeholder: 'e.g. codex-laptop'}, {name: 'kind', label: 'Client application', type: 'select', options: ['codex', 'claude', 'cursor', 'gemini', 'hermes', 'opencode', 'pi', 'other']}, {name: 'profile_id', label: 'Bound profile', type: 'select', required: true, options: profileRows.map(item => ({value: item.id, label: item.name}))}, {name: 'ttl_days', label: 'Expires after days (optional)', type: 'number', min: 1, max: 3650, placeholder: 'e.g. 30'}], 'Issue token', async data => {
         const created = await api('/api/v1/clients', 'POST', data); revealToken('Save client token', created.token, 'Shown once. This one token carries the profile’s tool access and any selected management permissions. Use WHEREMYMCP_TOKEN in your client configuration.', route);
       }));
     }, 'primary'));
@@ -638,7 +638,7 @@ const renderers = {
     for (const row of rows) target.append(summaryRow(row.name, row.status, [`Profile: ${profileRows.find(item => item.id === row.profile_id)?.name || row.profile_id}`, `Management: ${row.management_scopes?.length ? row.management_scopes.join(', ') : 'Off'}`, `App: ${row.kind}`, `Last used: ${time(row.last_used)}`, `Expires: ${row.expires_at ? time(row.expires_at) : 'No expiry'}`],
       action('Edit management access', () => editClientManagement(row)),
       action('Client config', () => {
-        modal('Generate client config', form([{name: 'kind', label: 'Config format', type: 'select', value: row.kind, options: ['codex', 'claude', 'cursor', 'gemini', 'hermes', 'other']}], 'Generate config', async data => {
+        modal('Generate client config', form([{name: 'kind', label: 'Config format', type: 'select', value: row.kind, options: ['codex', 'claude', 'cursor', 'gemini', 'hermes', 'opencode', 'pi', 'other']}], 'Generate config', async data => {
           const config = await api(`${idPath('clients', row.id, '/config')}?kind=${encodeURIComponent(data.kind)}`);
           const snippet = typeof config.snippet === 'string' ? config.snippet : JSON.stringify(config.snippet, null, 2);
           modal('Client configuration', p(typeof config.instructions === 'string' ? config.instructions : JSON.stringify(config.instructions)), p('Set the token through the referenced environment variable. Compatibility depends on the installed client version and remote HTTP transport support.', 'hint'), code(snippet), action('Copy config', () => copy(snippet), '', 'copy'));

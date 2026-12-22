@@ -2,6 +2,10 @@
 
 ## Unreleased — 0.1.0 candidate
 
+- Write policy per server: the owner can let write tools of a trusted server run without per-call approval. Delete tools always need approval.
+- Readable tool names, `<server>__<tool>`. Existing generated names change on upgrade; clients must reload their tool list.
+- Up to 8 parallel calls per server, automatic recovery after outages, and specific error codes for agents.
+- Client configurations for Hermes, OpenCode and Pi.
 - Built-in management tools on the same `/mcp` endpoint and per-client token, optional owner-granted Read/Write/Delete permissions, owner step-up, audited configuration operations and bulk server/profile setup. Earlier separate management connections remain compatible.
 - Single-owner dashboard, encrypted credential vault, MFA and scoped client profiles.
 - Remote MCP registry, tool review, routing and policy enforcement.
@@ -10,4 +14,4 @@
 - Versioned credential-free configuration export/import with atomic collision checks, account/risk binding and fresh discovery/approval requirements.
 - Local source-build Compose stack, restricted single-replica Helm templates and CI/release workflow source.
 
-License selection, externally signed/public artifacts, independent security review, live provider consent, installed-client interop and cluster isolation remain release gates. This entry does not assert that an artifact was published or deployed.
+Externally signed/public artifacts, independent security review, live provider consent, installed-client interop and cluster isolation remain release gates. This entry does not assert that an artifact was published or deployed.

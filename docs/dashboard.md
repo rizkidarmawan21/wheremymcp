@@ -12,7 +12,7 @@ The dashboard is a same-origin HTML/CSS/ES-module application served by the Fast
 | Tool review | Show escaped description, input schema, annotations and fingerprint; compare approved and current metadata side by side after drift; review risk and enable the exact metadata. |
 | Connections | Account alias and identity; API key, bearer, GitHub, Google, Slack or remote MCP OAuth connection; secret replacement; scope disclosure; BYO OAuth client configuration and provider authorization handoff; revoke. |
 | Profiles and grants | Create or clone a profile; select an entire MCP server, all available tools, or individual tools. Search names/accounts, uncheck access or clear the selection, then save. Review-required tools remain unavailable. Delete custom profiles; explicitly choose replacement access for their clients before deletion. The built-in default remains, with editable tool access. |
-| Agent clients | Separate profile-bound token per application; optional expiry; token shown once; rotate and revoke; generate and copy environment-variable config for Codex, Claude, Cursor, Gemini, Hermes or generic clients. Hermes/generic output is explicitly transport guidance. |
+| Agent clients | Separate profile-bound token per application; optional expiry; token shown once; rotate and revoke; generate and copy environment-variable config for Codex, Claude, Cursor, Gemini, Hermes, OpenCode, Pi or generic clients. Generic output is transport guidance. |
 | Management MCP | Shared `/mcp` endpoint and token; overview of management-enabled agent clients with Edit management access. Agent clients issues tokens, chooses optional management access with conditional owner password/MFA, edits access, and generates all existing client config formats. Legacy separate clients retain rotate/revoke controls. See [management setup](management-mcp.md). |
 | One-use approvals | Select client and reviewed write/delete tool; inspect exact JSON argument object and lifetime; return the one-use approval ID for `_meta.wheremymcp_approval_id`. |
 | Reviewed skills | Enter file map or source reference; preview every imported file; import unapproved; inspect stored files; approve or delete. CLI sync remains an explicit dry-run/apply operation. |
@@ -40,7 +40,7 @@ Native labeled forms, buttons, links, details and dialog elements provide keyboa
 
 ## Profiles and tool access
 
-A profile is an allowlist shared by the agent clients assigned to it. A grant allows one tool through its specific server account and reviewed risk classification. A profile with no grants exposes no tools. Write and delete tools still require a one-use approval for each call.
+A profile is an allowlist shared by the agent clients assigned to it. A grant allows one tool through its specific server account and reviewed risk classification. A profile with no grants exposes no tools. Delete tools always require a one-use approval for each call; write tools require one unless the server's write policy allows them.
 
 Use **Edit tool access**, check the tools a client needs, and choose **Save access**. Uncheck a tool to remove its grant. **Clear selection** removes every check; changes apply only after saving. Internal gateway identifiers remain available in Tool review details, while permission controls use the original tool names and descriptions.
 

@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { Hub, hashToken, httpError, SCHEMA_VERSION, type OwnerGuard } from './core.js';
 import {managementScopes,verifyOwnerStepUp} from './management.js';
+import {clientKinds,clientConfig} from './clients.js';
 
 const idSchema=z.string().uuid();
 const profileInput=z.object({name:z.string().trim().min(1).max(100),slug:z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).optional()}).strict();
@@ -61,7 +62,7 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
   });
   app.get('/api/v1/clients',route,async()=>({clients:hub.db.prepare(`SELECT ${clientColumns} FROM client ORDER BY created_at`).all().map(publicClient)}));
   app.post('/api/v1/clients',{...route,config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async(request,reply)=>{
-    const body=z.object({name:z.string().trim().min(1).max(100),kind:z.enum(['codex','claude','cursor','gemini','hermes','other']),profile_id:idSchema,ttl_days:z.number().int().min(1).max(3650).optional(),management_scopes:managementScopes.default([]),password:z.string().max(1024).optional(),totp:z.string().max(10).optional()}).strict().parse(request.body);
+    const body=z.object({name:z.string().trim().min(1).max(100),kind:z.enum(clientKinds),profile_id:idSchema,ttl_days:z.number().int().min(1).max(3650).optional(),management_scopes:managementScopes.default([]),password:z.string().max(1024).optional(),totp:z.string().max(10).optional()}).strict().parse(request.body);
     if(body.management_scopes.length)await verifyOwnerStepUp(hub,request,body);
     if(!hub.db.prepare('SELECT id FROM profile WHERE id=?').get(body.profile_id))throw httpError(400,'Profile not found');
     const id=randomUUID(),token=`umcp_${randomBytes(32).toString('base64url')}`;hub.db.prepare('INSERT INTO client(id,name,kind,profile_id,token_hash,status,expires_at,created_at,management_scopes) VALUES(?,?,?,?,?,?,?,?,?)').run(id,body.name,body.kind,body.profile_id,hashToken(token),'active',body.ttl_days?Date.now()+body.ttl_days*86400_000:null,Date.now(),JSON.stringify(body.management_scopes));
@@ -77,15 +78,8 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
   });
   app.get('/api/v1/clients/:id/config',route,async(request)=>{
     const id=params(request),client=hub.db.prepare('SELECT kind FROM client WHERE id=?').get(id) as any;if(!client)throw httpError(404,'Client not found');
-    const kind=z.enum(['codex','claude','cursor','gemini','hermes','other']).parse((request.query as any).kind||client.kind);const url=`${hub.config.origin}/mcp`;
-    const snippets:Record<string,string>={
-      codex:`[mcp_servers.wheremymcp]\nurl = ${JSON.stringify(url)}\nbearer_token_env_var = "WHEREMYMCP_TOKEN"`,
-      claude:JSON.stringify({mcpServers:{wheremymcp:{type:'http',url,headers:{Authorization:'Bearer ${WHEREMYMCP_TOKEN}'}}}},null,2),
-      cursor:JSON.stringify({mcpServers:{wheremymcp:{url,headers:{Authorization:'Bearer ${env:WHEREMYMCP_TOKEN}'}}}},null,2),
-      gemini:JSON.stringify({mcpServers:{wheremymcp:{httpUrl:url,headers:{Authorization:'Bearer ${WHEREMYMCP_TOKEN}'}}}},null,2),
-      hermes:JSON.stringify({url,authorization_env:'WHEREMYMCP_TOKEN'},null,2),other:JSON.stringify({url,authorization_env:'WHEREMYMCP_TOKEN'},null,2),
-    };
-    return {snippet:snippets[kind],instructions:'Set WHEREMYMCP_TOKEN in the client environment using the token shown at creation or rotation. Restart or reload MCP configuration. Exact client-version compatibility must be verified; Hermes/other output is transport guidance, not a verified native config.'};
+    const kind=z.enum(clientKinds).parse((request.query as any).kind||client.kind);const url=`${hub.config.origin}/mcp`;
+    return clientConfig(kind,url);
   });
   app.post('/api/v1/emergency-stop',route,async(request)=>{const body=z.object({enabled:z.boolean()}).strict().parse(request.body);hub.setSetting('emergency_stop',String(body.enabled));if(body.enabled)hub.db.prepare('DELETE FROM approval').run();hub.audit({principal:'owner',action:'emergency_stop.update',detail:body.enabled?'enabled':'disabled'});return {enabled:body.enabled};});
   app.get('/api/v1/audit',route,async(request)=>{

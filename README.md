@@ -20,13 +20,14 @@ Development release. Review the [current limitations](#current-limitations) befo
 | Tool approval | Auto approve current tools from selected trusted servers in bulk, or review individually. Metadata changes quarantine affected tools until explicitly approved again. |
 | Profiles and clients | Select whole MCP servers or all available tools for a profile. Exact tools and account bindings stay enforced. Issue, rotate, expire or revoke client tokens. |
 | Multiple accounts | Keep account connections under distinct aliases and stable IDs, with encrypted provider credentials. |
-| One-use approvals | Authorize each write or delete call for one client, one tool and one exact argument object. |
+| Write policy | Let write tools of a trusted server run directly, or require approval for each call. Delete tools always need approval. |
+| One-use approvals | Authorize one call for one client, one tool and one exact argument object. |
 | Management MCP | Optionally enable Read/Write/Delete administration on a client token. The same `/mcp` connection serves provider and management tools. |
 | Owner dashboard | Manage connections, servers, grants, clients, skills, MFA, audit events and backups. |
 | Backup and portability | Create and download encrypted backups, restore offline, and preview credential-free configuration imports. |
 | Reviewed skills | Preview imported files, approve them, and explicitly plan/apply file sync through the CLI. |
 
-Bulk approval uses explicit `destructiveHint: true` for Delete, `readOnlyHint: true` for Read, and Write when hints are missing or unclear. Server metadata is trusted only after owner confirmation. Write/delete calls still require one-use approval; future metadata changes still quarantine tools. Bulk approval does not create profile grants.
+Bulk approval uses explicit `destructiveHint: true` for Delete, `readOnlyHint: true` for Read, and Write otherwise. A tool without hints whose name contains a word such as delete, remove or purge is classified as Delete. Server metadata is trusted only after owner confirmation. Delete calls always require one-use approval. Write calls require it too, unless the owner sets the server's write policy to allow; future metadata changes still quarantine tools. Bulk approval does not create profile grants.
 
 New profiles grant no access by default. The owner signs in with a dashboard session; agents use profile-bound bearer tokens. Upstream requests use the credentials bound to the approved tool, rather than the agent's gateway token.
 
@@ -93,7 +94,7 @@ bearer_token_env_var = "WHEREMYMCP_TOKEN"
 
 Set `WHEREMYMCP_TOKEN` in the environment used to launch the client, using the token shown at creation or rotation. Keep the credential out of committed configuration files.
 
-The dashboard also generates configurations for Claude Code, Cursor and Gemini, plus transport guidance for Hermes and other clients. Installed client versions still need their own compatibility check; config generation alone does not prove interoperability. The [compatibility report](docs/compatibility/gateway.md) records the official SDK transports exercised locally.
+The dashboard also generates configurations for Claude Code, Cursor, Gemini, Hermes, OpenCode and Pi, plus transport guidance for other clients. Installed client versions still need their own compatibility check; config generation alone does not prove interoperability. The [compatibility report](docs/compatibility/gateway.md) records the official SDK transports exercised locally.
 
 ## Manage WhereMyMCP through MCP
 
@@ -105,7 +106,7 @@ url = "http://127.0.0.1:8080/mcp"
 bearer_token_env_var = "WHEREMYMCP_TOKEN"
 ```
 
-Existing client configuration needs no new token, URL or second MCP entry when you enable management access. Reload the client's MCP connection to refresh its tools. **Client config** generates Codex, Claude, Cursor and Gemini formats, plus Hermes/other transport guidance. Provider tools remain controlled by the client's profile; built-in `wheremymcp_manage_*` tools follow its management permissions.
+Existing client configuration needs no new token, URL or second MCP entry when you enable management access. Reload the client's MCP connection to refresh its tools. **Client config** generates the format for each supported client. Provider tools remain controlled by the client's profile; built-in `wheremymcp_manage_*` tools follow its management permissions.
 
 Example request: “Register this MCP server, approve its current tools, and give Default access to that server.” Management Write can issue ordinary agent tokens and change access; treat it as configuration administration. Only the owner can grant management access or rotate a management-enabled client token. Provider consent and owner security stay in the dashboard. Earlier separate `/mcp/manage` connections remain compatible. See [Management MCP](docs/management-mcp.md) for scopes, tools and migration.
 

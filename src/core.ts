@@ -7,6 +7,7 @@ import { verify } from 'argon2';
 import { TOTP, Secret } from 'otpauth';
 import type { HubConfig } from './config.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { LEGACY_GATEWAY_NAME, gatewayToolName } from './names.js';
 
 export type OwnerGuard = preHandlerHookHandler;
 export interface AuditInput { principal?: string; action: string; resource?: string; outcome?: string; detail?: string; latency_ms?: number; }
@@ -14,7 +15,7 @@ export interface ClientRow { id: string; name: string; kind: string; profile_id:
 export function hashToken(value: string): string { return createHash('sha256').update(value).digest('hex'); }
 export function httpError(statusCode: number, message: string): Error & {statusCode:number} { return Object.assign(new Error(message), { statusCode }); }
 export function equalSecret(a: string, b: string): boolean { return timingSafeEqual(Buffer.from(hashToken(a)), Buffer.from(hashToken(b))); }
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 const schema = `
 CREATE TABLE owner(id INTEGER PRIMARY KEY CHECK(id=1),password_hash TEXT NOT NULL,totp_secret TEXT,mfa_enabled INTEGER NOT NULL DEFAULT 0,last_totp_step INTEGER,created_at INTEGER NOT NULL);
@@ -78,6 +79,13 @@ const migrations: Migration[] = [
   }},
   { version: 4, up: db => {
     db.exec("ALTER TABLE client ADD COLUMN management_scopes TEXT NOT NULL DEFAULT '[]'");
+  }},
+  { version: 5, up: db => {
+    db.exec("ALTER TABLE upstream ADD COLUMN write_policy TEXT NOT NULL DEFAULT 'approve' CHECK(write_policy IN ('approve','allow'))");
+    const taken = db.prepare('SELECT 1 FROM tool WHERE gateway_name=?');
+    const rename = db.prepare('UPDATE tool SET gateway_name=? WHERE id=?');
+    const rows = db.prepare('SELECT t.id,t.name,t.gateway_name,t.upstream_id,u.name AS server FROM tool t JOIN upstream u ON u.id=t.upstream_id ORDER BY u.created_at,u.id,t.name').all() as {id:string;name:string;gateway_name:string;upstream_id:string;server:string}[];
+    for (const row of rows) if (LEGACY_GATEWAY_NAME.test(row.gateway_name)) rename.run(gatewayToolName(row.upstream_id, row.server, row.name, name => !!taken.get(name)), row.id);
   }},
 ];
 

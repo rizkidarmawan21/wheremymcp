@@ -223,7 +223,7 @@ test('browser uses the actual app for claim, policy edits, credentials, client i
     await page.getByRole('dialog').getByRole('button', {name: 'Close', exact: true}).click();
     await view('clients');
     await page.getByRole('button', {name: 'Client config', exact: true}).click();
-    for (const kind of ['codex', 'claude', 'cursor', 'gemini', 'hermes', 'other']) {
+    for (const kind of ['codex', 'claude', 'cursor', 'gemini', 'hermes', 'opencode', 'pi', 'other']) {
       if (kind !== 'codex') {
         await page.getByRole('dialog').getByRole('button', {name: 'Close', exact: true}).click();
         await page.getByRole('button', {name: 'Client config', exact: true}).click();
