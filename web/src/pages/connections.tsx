@@ -72,7 +72,7 @@ export function ConnectionsPage() {
         name: "secret",
         label: connection ? "New secret" : "Secret",
         type: "password",
-        hint: connection ? "Leave empty to keep the current one." : "The token, API key or OAuth client secret. It is stored encrypted and never shown again.",
+        hint: connection ? "Leave empty to keep the current one. For remote OAuth, changing the issuer, client ID, resource or allowed origin clears the stored secret and tokens." : "The token, API key or OAuth client secret. It is stored encrypted and never shown again.",
       },
       {
         name: "allowed_origin",

@@ -56,9 +56,11 @@ export function SecurityPage() {
                     submit="Turn on"
                     fields={[{ name: "totp", label: "Authenticator code", required: true, inputMode: "numeric", autoComplete: "one-time-code" }]}
                     onSubmit={async (code) => {
-                      await api("/auth/mfa/enable", "POST", { password: data.password, totp: code.totp })
+                      const result = await api<{ recovery_codes: string[] }>("/auth/mfa/enable", "POST", { password: data.password, totp: code.totp })
                       setMfa(true)
                       close()
+                      if (result.recovery_codes.length)
+                        open({ title: "Save your recovery codes", description: "They are shown only once. Each code works once.", sticky: true, body: <SaveSecret value={result.recovery_codes.join("\n")} copy="Copy codes" /> })
                       toast.success("Two-step login is on.")
                     }}
                   />
@@ -81,7 +83,7 @@ export function SecurityPage() {
               onClick={() =>
                 open({
                   title: "Turn off two-step login?",
-                  description: "Your password alone will then be enough. You log in again afterwards.",
+                  description: "Your password alone will then be enough. Your recovery codes stop working and are deleted. You log in again afterwards.",
                   body: (
                     <Form
                       submit="Turn off"
