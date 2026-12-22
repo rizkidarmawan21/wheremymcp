@@ -126,6 +126,8 @@ test('two-step login enrollment needs the owner password and a valid code',async
     assert.equal((await post('/setup/claim',{setup_token:'setup-test-token',password})).statusCode,201);
     const login=await post('/auth/session',{password});assert.equal(login.statusCode,200);
     const cookie=String(login.headers['set-cookie']).split(';')[0]!;const csrf=login.json().csrf_token;
+    const trustedCount=()=>(hub.db.prepare('SELECT COUNT(*) AS n FROM trusted_device').get() as any).n;
+    assert.equal(trustedCount(),1);
     const authed=(url:string,payload:any)=>post(url,payload,{cookie,'x-csrf-token':csrf});
     assert.notEqual((await authed('/auth/mfa/setup',{})).statusCode,200,'a session alone must not start enrollment');
     assert.equal((await authed('/auth/mfa/setup',{password:'Wrong-horse.battery/staple-2026'})).statusCode,401);
@@ -138,6 +140,7 @@ test('two-step login enrollment needs the owner password and a valid code',async
     assert.equal(mfaEnabled(),0);
     assert.equal((await authed('/auth/mfa/enable',{password,totp:code})).statusCode,200);
     assert.equal(mfaEnabled(),1);
+    assert.equal(trustedCount(),0,'turning two-step login on forgets trusted browsers');
   }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
 });
 
@@ -184,6 +187,41 @@ test('login throttle refuses untrusted logins while locked, never refuses the ow
     clock+=31_000;
     assert.equal((await untrusted({password})).statusCode,200,'the lock lifts after its wait');
   }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('a failure while the login lock is active does not extend it',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'hub-throttle-active-'));const key=randomBytes(32);
+  const config=loadConfig({HUB_DATA_DIR:dir});writeFileSync(config.bootstrapTokenFile,'setup-test-token',{mode:0o600});writeFileSync(config.masterKeyFile,key,{mode:0o600});
+  const hub=new Hub(':memory:',key,config);const app=await createApp(hub);
+  const password='Correct-horse.battery/staple-2026';let clock=Date.now();t.mock.method(Date,'now',()=>clock);
+  let seq=0;const from=(url:string,payload:any,headers:any={})=>app.inject({method:'POST',url,payload,remoteAddress:`10.5.0.${++seq}`,headers:{host:'127.0.0.1:8080',...headers}});
+  try{
+    await from('/setup/claim',{setup_token:'setup-test-token',password});
+    const owner=await from('/auth/session',{password});const device=/hub_device=([^;,]+)/.exec(String(owner.headers['set-cookie']))?.[1]!;
+    for(let i=0;i<3;i++)assert.equal((await from('/auth/session',{password:'Wrong-horse.battery/staple-2026'})).statusCode,401);
+    // The owner browser's wrong attempts are counted but must not push the lock out.
+    for(let i=0;i<2;i++)assert.equal((await from('/auth/session',{password:'Wrong-horse.battery/staple-2026'},{cookie:`hub_device=${device}`})).statusCode,401);
+    clock+=31_000;
+    assert.equal((await from('/auth/session',{password})).statusCode,200,'the first 30-second lock ends on time');
+  }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('a trusted browser keeps its exemption across a restart',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'hub-throttle-restart-'));const key=randomBytes(32);
+  const config=loadConfig({HUB_DATA_DIR:dir});writeFileSync(config.bootstrapTokenFile,'setup-test-token',{mode:0o600});writeFileSync(config.masterKeyFile,key,{mode:0o600});
+  const password='Correct-horse.battery/staple-2026';const dbPath=join(dir,'hub.sqlite');
+  let seq=0;const open=async()=>{const hub=new Hub(dbPath,key,config);return {hub,app:await createApp(hub)};};
+  const from=(app:any,url:string,payload:any,headers:any={})=>app.inject({method:'POST',url,payload,remoteAddress:`10.6.0.${++seq}`,headers:{host:'127.0.0.1:8080',...headers}});
+  let current=await open();
+  try{
+    await from(current.app,'/setup/claim',{setup_token:'setup-test-token',password});
+    const owner=await from(current.app,'/auth/session',{password});const device=/hub_device=([^;,]+)/.exec(String(owner.headers['set-cookie']))?.[1]!;
+    await current.app.close();current.hub.close();
+    current=await open();
+    for(let i=0;i<3;i++)assert.equal((await from(current.app,'/auth/session',{password:'Wrong-horse.battery/staple-2026'})).statusCode,401);
+    assert.equal((await from(current.app,'/auth/session',{password})).statusCode,429,'an untrusted browser waits during the lock');
+    assert.equal((await from(current.app,'/auth/session',{password},{cookie:`hub_device=${device}`})).statusCode,200,'the stored device survives the restart');
+  }finally{await current.app.close();current.hub.close();rmSync(dir,{recursive:true,force:true});}
 });
 
 test('changing the owner password forgets trusted browsers',async t=>{

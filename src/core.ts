@@ -15,7 +15,7 @@ export interface ClientRow { id: string; name: string; kind: string; profile_id:
 export function hashToken(value: string): string { return createHash('sha256').update(value).digest('hex'); }
 export function httpError(statusCode: number, message: string): Error & {statusCode:number} { return Object.assign(new Error(message), { statusCode }); }
 export function equalSecret(a: string, b: string): boolean { return timingSafeEqual(Buffer.from(hashToken(a)), Buffer.from(hashToken(b))); }
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 const schema = `
 CREATE TABLE owner(id INTEGER PRIMARY KEY CHECK(id=1),password_hash TEXT NOT NULL,totp_secret TEXT,mfa_enabled INTEGER NOT NULL DEFAULT 0,last_totp_step INTEGER,created_at INTEGER NOT NULL);
@@ -90,6 +90,10 @@ const migrations: Migration[] = [
   { version: 6, up: db => {
     // Encrypted command, arguments and environment of a server that the gateway starts itself.
     db.exec('ALTER TABLE upstream ADD COLUMN launch TEXT');
+  }},
+  { version: 7, up: db => {
+    // Browsers that completed an owner login; the hash of their device cookie and its expiry.
+    db.exec('CREATE TABLE IF NOT EXISTS trusted_device(hash TEXT PRIMARY KEY,expires_at INTEGER NOT NULL)');
   }},
 ];
 

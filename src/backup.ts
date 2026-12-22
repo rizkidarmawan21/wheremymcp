@@ -77,6 +77,7 @@ export async function restoreBackup(file:string,key:Buffer,target:string,options
       await writeFile(scratch,bytes,{mode:0o600,flag:'wx'});const db=validateDatabase(scratch);
       try {db.transaction(()=>{
         if(options.invalidateSessions!==false){db.prepare('DELETE FROM session').run();db.prepare('DELETE FROM oauth_state').run();}
+        if(envelope.manifest.schema_version>=7)db.prepare('DELETE FROM trusted_device').run();
         if(options.invalidateClients){db.prepare("UPDATE client SET status='revoked'").run();if(envelope.manifest.schema_version>=3)db.prepare("UPDATE management_client SET status='revoked'").run();}
       })();db.pragma('wal_checkpoint(TRUNCATE)');}finally{db.close();}
       const handle=await open(scratch,'r');try{await handle.sync();}finally{await handle.close();}

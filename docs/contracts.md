@@ -21,7 +21,7 @@ Database tables are defined in `src/core.ts`. All opaque IDs are UUID strings un
 - `audit_event(id TEXT PRIMARY KEY, ts INTEGER, principal TEXT, action TEXT, resource TEXT, outcome TEXT, detail TEXT, latency_ms INTEGER, profile_id TEXT, account_id TEXT, account_alias TEXT)`; detail contains controlled codes only. Profile/account fields support indexed audit filters and historical alias search.
 - `skill(id TEXT PRIMARY KEY, name TEXT, source TEXT, digest TEXT, content TEXT JSON file map, approved INTEGER, created_at INTEGER)`.
 - `settings(key TEXT PRIMARY KEY, value TEXT)`.
-- `schema_migration(version INTEGER PRIMARY KEY, applied_at INTEGER)`; current schema version 6. Every upgrade runs in a transaction after checkpointing and writing a mode-0600 pre-migration SQLite copy.
+- `schema_migration(version INTEGER PRIMARY KEY, applied_at INTEGER)`; current schema version 7. Every upgrade runs in a transaction after checkpointing and writing a mode-0600 pre-migration SQLite copy.
 
 ## Core types
 
@@ -39,7 +39,7 @@ Database tables are defined in `src/core.ts`. All opaque IDs are UUID strings un
 
 - `GET /api/v1/setup` returns `{claimed, public_mode, csrf_required:true}`.
 - `POST /setup/claim` body `{setup_token,password}`; returns `{recovery_codes}`. No session auto-login.
-- `POST /auth/session` body `{password,totp?,recovery_code?}`; returns `{csrf_token,mfa_required?}` and session cookie on success. Failed passwords and second factors are counted for the owner across all addresses: three failures in 15 minutes lock logins from browsers without a `hub_device` cookie for 30 seconds, rising to 5 minutes (429). A browser that logged in earlier keeps that cookie for 30 days and is not refused by the lock. Changing the password or turning MFA off forgets all such browsers.
+- `POST /auth/session` body `{password,totp?,recovery_code?}`; returns `{csrf_token,mfa_required?}` and session cookie on success. Failed passwords and second factors are counted for the owner across all addresses: three failures in 15 minutes lock logins from browsers without a valid `hub_device` cookie for 30 seconds, rising to 5 minutes (429). Failures during an active lock do not extend it. A browser that logged in earlier keeps that cookie for 30 days; its hash is stored in `trusted_device(hash,expires_at)`, and it is not refused by the lock. Restore, a password change, and turning MFA on or off delete all trusted-device records.
 - `GET /auth/session` returns `{authenticated,csrf_token?,mfa_enabled}`. CSRF token is encrypted in its session row.
 - `POST /auth/logout`, `POST /auth/mfa/setup` body `{password}` returns `{secret,uri,qr_svg}`, `POST /auth/mfa/enable` body `{password,totp}`, `POST /auth/mfa/disable` body `{password,totp}` returns `{ok,reauthenticate,recovery_codes_invalidated}` and deletes every recovery code.
 - `GET /api/v1/overview` returns `{counts,emergency_stop,recent_events}`.

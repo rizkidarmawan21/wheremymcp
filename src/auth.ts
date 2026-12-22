@@ -26,27 +26,28 @@ function loginThrottle(){
     fail(now:number):void{
       while(failures[0]!==undefined&&failures[0]<=now-loginWindowMs)failures.shift();
       failures.push(now);
-      if(failures.length>=3)lockedUntil=Math.max(lockedUntil,now+Math.min(loginLockMaxMs,loginLockStepMs*(failures.length-2)));
+      // A failure while the lock is active does not extend it.
+      if(failures.length>=3&&lockedUntil<=now)lockedUntil=now+Math.min(loginLockMaxMs,loginLockStepMs*(failures.length-2));
     },
   };
 }
-function trustedDevices(){
-  const devices=new Map<string,number>();
+function trustedDevices(hub:Hub){
   return {
     has(request:FastifyRequest):boolean{
       const token=request.cookies.hub_device;if(!token||token.length>512)return false;
-      const key=hashToken(token),expires=devices.get(key);
-      if(expires===undefined)return false;
-      if(expires<=Date.now()){devices.delete(key);return false;}
-      return true;
+      hub.db.prepare('DELETE FROM trusted_device WHERE expires_at<=?').run(Date.now());
+      return !!hub.db.prepare('SELECT 1 FROM trusted_device WHERE hash=?').get(hashToken(token));
     },
-    remember(hub:Hub,reply:FastifyReply):void{
-      const token=randomBytes(32).toString('base64url');
-      while(devices.size>=trustedDeviceLimit)devices.delete(devices.keys().next().value!);
-      devices.set(hashToken(token),Date.now()+trustedDeviceMs);
+    remember(reply:FastifyReply):void{
+      const token=randomBytes(32).toString('base64url'),now=Date.now();
+      hub.db.transaction(()=>{
+        hub.db.prepare('DELETE FROM trusted_device WHERE expires_at<=?').run(now);
+        hub.db.prepare('DELETE FROM trusted_device WHERE hash IN (SELECT hash FROM trusted_device ORDER BY expires_at DESC LIMIT -1 OFFSET ?)').run(trustedDeviceLimit-1);
+        hub.db.prepare('INSERT INTO trusted_device(hash,expires_at) VALUES(?,?)').run(hashToken(token),now+trustedDeviceMs);
+      })();
       reply.setCookie('hub_device',token,{...cookieOptions(hub),maxAge:Math.floor(trustedDeviceMs/1000)});
     },
-    clear():void{devices.clear();},
+    clear():void{hub.db.prepare('DELETE FROM trusted_device').run();},
   };
 }
 
@@ -79,7 +80,7 @@ function cookieOptions(hub:Hub) {return {httpOnly:true,secure:hub.config.publicM
 export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:OwnerGuard):Promise<void> {
   app.get('/api/v1/setup',async()=>({claimed:!!hub.db.prepare('SELECT id FROM owner').get(),public_mode:hub.config.publicMode,csrf_required:true}));
   let hashing=false;
-  const throttle=loginThrottle(),devices=trustedDevices();
+  const throttle=loginThrottle(),devices=trustedDevices(hub);
   app.post('/setup/claim',{config:limited},async(request,reply)=>{
     if(hub.db.prepare('SELECT id FROM owner').get() || hub.config.publicMode) throw httpError(404,'Setup is closed');
     if(hashing) throw httpError(429,'Setup is busy');
@@ -124,7 +125,7 @@ export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:Owne
     // Sessions are bounded to prevent indefinite accumulation on repeated logins.
     hub.db.prepare('DELETE FROM session WHERE id IN (SELECT id FROM session ORDER BY created_at DESC LIMIT -1 OFFSET 19)').run();
     hub.db.prepare('INSERT INTO session VALUES(?,?,?,?,?,?,?)').run(id,hashToken(token),hashToken(csrf),hub.seal(csrf,`csrf:${id}`),now,now,now+hub.config.sessionTtlMs);
-    reply.setCookie('hub_session',token,cookieOptions(hub));devices.remember(hub,reply);hub.audit({action:'auth.login',principal:'owner'});
+    reply.setCookie('hub_session',token,cookieOptions(hub));devices.remember(reply);hub.audit({action:'auth.login',principal:'owner'});
     return {csrf_token:csrf,mfa_enabled:!!owner.mfa_enabled};
   });
   app.get('/auth/session',async(request)=>{
@@ -148,7 +149,7 @@ export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:Owne
   app.post('/auth/mfa/enable',{preHandler:requireOwner,config:limited},async(request)=>{
     const body=z.object({password:z.string().max(1024),totp:z.string().regex(/^\d{6}$/)}).strict().parse(request.body);
     if(!(await hub.verifyStepUp(body.password))||!hub.consumeTotp(body.totp))throw httpError(401,'Password or authenticator code is not valid');
-    hub.db.prepare('UPDATE owner SET mfa_enabled=1 WHERE id=1').run();
+    hub.db.prepare('UPDATE owner SET mfa_enabled=1 WHERE id=1').run();devices.clear();
     hub.db.prepare('DELETE FROM session WHERE id<>?').run(request.ownerSession!.id);hub.audit({action:'auth.mfa.enable',principal:'owner'});return {ok:true};
   });
   app.post('/auth/mfa/disable',{preHandler:requireOwner,config:limited},async(request)=>{
