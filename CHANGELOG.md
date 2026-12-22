@@ -4,6 +4,9 @@
 
 - Dashboard: a Guide page and an optional tour for new owners.
 - Owner login is throttled across all addresses. A browser that logged in earlier is not locked out by the throttle.
+- Management: delegated requests cannot lower tool risk, add private-network exceptions, or bind a stored connection outside its pinned origin.
+- Remote OAuth: changing a connection's issuer, client, resource or origin clears its stored tokens and client secret.
+- GitHub repository paths reject `.` and `..` segments. Live refresh replaces the metadata of an imported tool that does not match the server.
 - Two-step login setup and enabling it ask for the owner password; turning two-step login off deletes all recovery codes.
 - Stdio servers: the owner can register a command, with encrypted environment variables, and all agents share one process. Database schema 6.
 - New owner dashboard built with React and shadcn/ui: adding a server can enable its tools and grant the Default profile in one step, and the overview charts tool calls. Building from source now builds the dashboard too.
