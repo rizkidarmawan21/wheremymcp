@@ -45,6 +45,9 @@ test('configuration refuses accidental public bind and insecure public origin', 
   assert.equal(loadConfig({ HUB_ORIGIN: vpn, HUB_PRIVATE_NETWORK: 'true' }).origin, vpn);
   for (const origin of ['http://8.8.8.8', 'http://100.128.0.1', 'http://hub.example.com']) assert.throws(() => loadConfig({ HUB_ORIGIN: origin, HUB_PRIVATE_NETWORK: 'true' }), /private IP/, origin);
   assert.throws(() => loadConfig({ HUB_ORIGIN: 'https://hub.example.com', HUB_PUBLIC_MODE: 'true', HUB_TRUSTED_PROXIES: '10.0.0.1', HUB_PRIVATE_NETWORK: 'true' }), /cannot be combined/);
+  const proxied = (proxies: string) => loadConfig({ HUB_PUBLIC_MODE: 'true', HUB_ORIGIN: 'https://hub.example', HUB_TRUSTED_PROXIES: proxies }).trustedProxies;
+  assert.deepEqual(proxied('100.64.0.0/16, 127.0.0.1'), ['100.64.0.0/16', '127.0.0.1']);
+  for (const range of ['0.0.0.0/0', '8.8.8.0/24', '10.0.0.0/7', '100.64.0.0/33', '100.64.0.0/', 'fd00::/8']) assert.throws(() => proxied(range), /Trusted proxies/, range);
   assert.throws(() => loadConfig({ HUB_PUBLIC_MODE: 'true', HUB_ORIGIN: 'http://hub.example', HUB_TRUSTED_PROXIES: '127.0.0.1' }), /https/i);
   assert.throws(() => loadConfig({ HUB_PUBLIC_MODE: 'true', HUB_ORIGIN: 'https://hub.example' }), /prox/i);
   assert.equal(loadConfig({}).host, '127.0.0.1');

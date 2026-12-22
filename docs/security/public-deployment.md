@@ -2,7 +2,7 @@
 
 Local Compose publishes only `127.0.0.1:8080`. Keep that default until owner setup, recovery-code storage, MFA enrollment and a backup/restore drill are complete.
 
-Public mode requires `HUB_PUBLIC_MODE=true`, one exact HTTPS `HUB_ORIGIN`, and explicit comma-separated IP addresses in `HUB_TRUSTED_PROXIES`. The application validates public access and requires owner MFA. Enroll MFA through the dashboard before switching an existing local instance to public mode. Startup refuses public mode for an unclaimed owner or an owner without enabled MFA. Bootstrap and enroll locally first, then stop the app and switch configuration.
+Public mode requires `HUB_PUBLIC_MODE=true`, one exact HTTPS `HUB_ORIGIN`, and explicit comma-separated IP addresses in `HUB_TRUSTED_PROXIES`. A private IPv4 range such as `100.64.0.0/16` is accepted for a proxy whose address changes; then every device in that range that can reach the port is trusted to forward requests, so limit who can reach it. The application validates public access and requires owner MFA. Enroll MFA through the dashboard before switching an existing local instance to public mode. Startup refuses public mode for an unclaimed owner or an owner without enabled MFA. Bootstrap and enroll locally first, then stop the app and switch configuration.
 
 Terminate TLS at a maintained reverse proxy; `deploy/Caddyfile.example` shows the routing shape and uses an intentionally invalid hostname. Preserve the actual Host, set forwarded protocol to HTTPS, and overwrite client-supplied forwarding headers. Trust the proxy's observed source IP, not arbitrary Internet headers. Do not set trusted proxy addresses to every client or an entire cluster as a convenience. Origin checks and MFA do not replace firewall rules or TLS.
 

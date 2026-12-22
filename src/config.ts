@@ -18,7 +18,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): HubConfig {
   if (url.origin !== origin || url.username || url.password) throw new Error('HUB_ORIGIN must be an exact origin without a path or credentials');
   if (!['http:', 'https:'].includes(url.protocol)) throw new Error('HUB_ORIGIN requires HTTP or HTTPS');
   const trustedProxies = (env.HUB_TRUSTED_PROXIES || '').split(',').map(s => s.trim()).filter(Boolean);
-  if (trustedProxies.some(p => !isIP(p))) throw new Error('Trusted proxies must be explicit IP addresses');
+  if (trustedProxies.some(p => !isIP(p) && !isPrivateRange(p))) throw new Error('Trusted proxies must be explicit IP addresses, or private IPv4 ranges such as 100.64.0.0/16');
   if (!['127.0.0.1', '::1', 'localhost'].includes(host) && env.HUB_CONTAINER_MODE !== 'true' && !publicMode) {
     throw new Error('Direct installs must bind loopback; container binding requires HUB_CONTAINER_MODE=true');
   }
@@ -42,9 +42,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): HubConfig {
   };
 }
 
-const privateAddresses = new BlockList();
-for (const [address, prefix] of [['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['100.64.0.0', 10]] as const) privateAddresses.addSubnet(address, prefix);
+const privateRanges = [['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['100.64.0.0', 10]] as const;
+const privateAddresses = blockList(privateRanges.map(range => range.join('/')));
 const isPrivateAddress = (hostname: string) => isIP(hostname) === 4 && privateAddresses.check(hostname);
+function isPrivateRange(value: string) {
+  const [, address = '', prefix] = /^([\d.]+)\/(\d{1,2})$/.exec(value) || [];
+  return isIP(address) === 4 && Number(prefix) <= 32 && privateRanges.some(([base, min]) => Number(prefix) >= min && blockList([`${base}/${min}`]).check(address));
+}
+
+/** Matches the addresses and IPv4 ranges of a list such as HUB_TRUSTED_PROXIES. */
+export function blockList(entries: string[]) {
+  const list = new BlockList();
+  for (const entry of entries) {
+    const [address, prefix] = entry.split('/') as [string, string?];
+    if (prefix === undefined) list.addAddress(address, isIP(address) === 6 ? 'ipv6' : 'ipv4');
+    else list.addSubnet(address, Number(prefix), 'ipv4');
+  }
+  return list;
+}
 
 function integer(value: string | undefined, fallback: number, min: number, max: number): number {
   const n = value === undefined ? fallback : Number(value);

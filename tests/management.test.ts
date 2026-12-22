@@ -121,6 +121,10 @@ test('management dispatch retains TLS/proxy checks on external public-mode reque
  }}));
  const result=await client.callTool({name:'diagnostics_get',arguments:{}});assert.equal(value(result).public_mode,true);
  assert.equal((await f.app.inject({url:'/api/v1/profiles',headers:{host:f.host,authorization:'Bearer '+issued.token}})).statusCode,403);
+ f.hub.config.trustedProxies=['100.64.0.0/16'];
+ const through=async(remoteAddress:string,extra={})=>(await f.app.inject({url:'/api/v1/setup',remoteAddress,headers:{host:f.host,'x-forwarded-for':'203.0.113.9','x-forwarded-host':f.host,'x-forwarded-proto':'https',...extra}})).statusCode;
+ assert.equal(await through('100.64.3.4'),200);assert.equal(await through('::ffff:100.64.3.4'),200);
+ assert.equal(await through('100.65.0.1'),403);assert.equal(await through('100.64.3.4',{'x-forwarded-proto':'http'}),403);assert.equal(await through('100.64.3.4',{host:'evil.example'}),403);
 });
 
 test('one agent token gains scoped management on the same MCP endpoint only after owner step-up',async t=>{

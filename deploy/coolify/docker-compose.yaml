@@ -14,7 +14,9 @@ services:
     security_opt: ["no-new-privileges:true"]
     # Coolify passes HUB_ORIGIN to every service, and init checks it too.
     environment:
-      HUB_PRIVATE_NETWORK: "true"
+      HUB_PRIVATE_NETWORK: ${HUB_PRIVATE_NETWORK:-true}
+      HUB_PUBLIC_MODE: ${HUB_PUBLIC_MODE:-false}
+      HUB_TRUSTED_PROXIES: ${HUB_TRUSTED_PROXIES:-}
     volumes:
       - state:/data
       - secrets:/secrets
@@ -35,7 +37,9 @@ services:
     cpus: 1
     environment:
       HUB_ORIGIN: ${HUB_ORIGIN:?}
-      HUB_PRIVATE_NETWORK: "true"
+      HUB_PRIVATE_NETWORK: ${HUB_PRIVATE_NETWORK:-true}
+      HUB_PUBLIC_MODE: ${HUB_PUBLIC_MODE:-false}
+      HUB_TRUSTED_PROXIES: ${HUB_TRUSTED_PROXIES:-}
       # Only the VPN reaches the setup page, so the setup token may last a day.
       HUB_BOOTSTRAP_TTL_MS: "86400000"
     # Published on the VPN address only, never on the public interface.

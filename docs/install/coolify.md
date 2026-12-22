@@ -9,4 +9,15 @@ This setup publishes the gateway only on the server's address in a private netwo
 
 Every device that the VPN lets through can reach the login page, so limit access in the VPN's rules. Agents use the same address, also on the server itself.
 
+## Use it from anywhere with NetBird Reverse Proxy
+
+A NetBird Reverse Proxy service gives the gateway an HTTPS address on the public internet.
+
+1. First set up the instance on its VPN address and turn on two-step login. Without it, the gateway refuses to start in public mode.
+2. In NetBird, point the service at `http://<VPN_ADDRESS>:8787` with **Pass Host Header** on. Do not use its login page (SSO, password or PIN): agents cannot pass it.
+3. In Coolify, set `HUB_ORIGIN` to the HTTPS address of the service, `HUB_PUBLIC_MODE=true`, `HUB_PRIVATE_NETWORK=false`, and `HUB_TRUSTED_PROXIES` to your NetBird network range, because the proxy's address can change. Redeploy.
+4. In NetBird's access policies, let only the proxy reach port 8787.
+
+After this, the gateway answers only on the HTTPS address, also for agents on the server itself.
+
 The volumes `state` and `secrets` hold the database and the master key. Deleting the application with its volumes deletes both. The `home` volume only caches packages.

@@ -2,10 +2,12 @@ import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import staticPlugin from '@fastify/static';
+import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { Hub, equalSecret, httpError } from './core.js';
+import { blockList } from './config.js';
 import { registerAuth, ownerGuard } from './auth.js';
 import { registerAdmin } from './admin.js';
 import { registerProviders } from './providers.js';
@@ -35,7 +37,7 @@ export async function createApp(hub:Hub){
     const forwarded=Object.keys(request.headers).some(k=>k==='forwarded'||k.startsWith('x-forwarded-'));
     if(forwarded){
       const direct=request.raw.socket.remoteAddress?.replace(/^::ffff:/,'');
-      if(!config.publicMode || !direct || !config.trustedProxies.includes(direct))throw httpError(403,'Forwarded headers from untrusted proxy');
+      if(!config.publicMode || !direct || !blockList(config.trustedProxies).check(direct,isIP(direct)===6?'ipv6':'ipv4'))throw httpError(403,'Forwarded headers from untrusted proxy');
       if(request.headers.forwarded || (request.headers['x-forwarded-host']&&request.headers['x-forwarded-host']!==expected.host) || request.headers['x-forwarded-proto']!=='https')throw httpError(403,'Invalid proxy forwarding configuration');
     }
     if(config.publicMode && request.headers['x-forwarded-proto']!=='https')throw httpError(403,'TLS proxy required');
