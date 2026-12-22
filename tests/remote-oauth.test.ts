@@ -81,6 +81,25 @@ test('revocation sends the stored token to the issuer that issued it, even after
  assert.equal(f.calls.some(call=>call.url.includes('other.example')&&String(call.init.body??'').includes('opaque-refresh')),false);
 });
 
+test('re-authorizing against a changed binding keeps the owner client secret and drops the old tokens',async t=>{
+ const f=fixture(t);const state=new URL((await f.manager.start(f.id,f.sessionId)).authorization_url).searchParams.get('state')!;await f.manager.finish(f.id,state,'code',f.sessionId,f.config.issuer);
+ const other={...f.metadata,issuer:'https://other.example/tenant',authorization_endpoint:'https://other.example/authorize',token_endpoint:'https://other.example/token',revocation_endpoint:'https://other.example/revoke',token_endpoint_auth_methods_supported:['client_secret_post']};
+ const sent:string[]=[];
+ f.setHook(async(url,init)=>{
+  if(url.includes('other.example/.well-known/'))return Response.json(other);
+  if(url==='https://other.example/token'){sent.push(String(init.body));return Response.json({access_token:'other-access',token_type:'Bearer',expires_in:3600,scope:'tools:read'});}
+ });
+ // The stored credential still has the first binding, and the owner has entered a client secret for the new issuer.
+ const stored=JSON.parse(f.hub.open((f.hub.db.prepare('SELECT credential FROM connection WHERE id=?').get(f.id) as any).credential,'connection:'+f.id));
+ f.hub.db.prepare('UPDATE connection SET config=? WHERE id=?').run(JSON.stringify({...f.config,issuer:'https://other.example/tenant',resource:'https://other.example/mcp',allowed_origin:'https://other.example'}),f.id);
+ f.hub.db.prepare('UPDATE connection SET credential=? WHERE id=?').run(f.hub.seal(JSON.stringify({...stored,client_secret:'kept-owner-secret'}),'connection:'+f.id),f.id);
+ const otherState=new URL((await f.manager.start(f.id,f.sessionId)).authorization_url).searchParams.get('state')!;
+ await f.manager.finish(f.id,otherState,'code',f.sessionId,'https://other.example/tenant');
+ assert.equal(sent.length,1);assert.equal(new URLSearchParams(sent[0]).get('client_secret'),'kept-owner-secret','the owner secret must reach the new token endpoint');
+ const after=JSON.parse(f.hub.open((f.hub.db.prepare('SELECT credential FROM connection WHERE id=?').get(f.id) as any).credential,'connection:'+f.id));
+ assert.equal(after.access_token,'other-access');assert.equal(after.refresh_token,undefined);
+});
+
 test('re-authorizing against a new issuer does not carry the old refresh token to it',async t=>{
  const f=fixture(t);const state=new URL((await f.manager.start(f.id,f.sessionId)).authorization_url).searchParams.get('state')!;await f.manager.finish(f.id,state,'code',f.sessionId,f.config.issuer);
  const other={...f.metadata,issuer:'https://other.example/tenant',authorization_endpoint:'https://other.example/authorize',token_endpoint:'https://other.example/token',revocation_endpoint:'https://other.example/revoke'};

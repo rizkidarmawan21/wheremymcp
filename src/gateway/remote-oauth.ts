@@ -183,10 +183,10 @@ export class RemoteOAuthManager {
     if (!this.hub.db.prepare('DELETE FROM oauth_state WHERE id=?').run(state).changes) return failure('Remote OAuth state has already been used');
     try {
       const form = new URLSearchParams({grant_type: 'authorization_code', code, code_verifier: snapshot.verifier, redirect_uri: this.hub.config.origin + '/oauth/callback/remote_oauth'});
-      // Tokens and the client secret reach the new token endpoint only under the binding that issued them.
-      // A first authorization keeps the owner's client secret; a changed binding needs it entered again.
+      // Tokens reach a token endpoint only under the binding that issued them. The client secret is the owner's
+      // entry for this connection, so it stays even when the stored binding is older than this authorization.
       const previous = this.credential(row);
-      const carried: Credential = !previous.binding ? {client_secret: previous.client_secret} : sameBinding(previous.binding, snapshot.binding) ? previous : {};
+      const carried: Credential = previous.binding && sameBinding(previous.binding, snapshot.binding) ? previous : {client_secret: previous.client_secret};
       const next = await this.token(snapshot.metadata.token_endpoint, form, snapshot.binding, carried, snapshot.metadata, snapshot.scopes);
       if (saved.expires_at <= Date.now()) return failure('Remote OAuth authorization expired', 403);
       this.assertFlow(this.connection(connectionId), snapshot, sessionId);
