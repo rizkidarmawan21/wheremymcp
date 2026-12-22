@@ -187,14 +187,16 @@ type ToolDefinition={name:string;description:string;read:boolean;schema:Record<s
 const str={type:'string',minLength:1,maxLength:4096};const short={type:'string',minLength:1,maxLength:200};
 function schema(properties:Record<string,unknown>,required:string[]=[]){return {type:'object',properties,required,additionalProperties:false};}
 function text(value:unknown):string{if(typeof value!=='string'||!value||value.length>20000)throw httpError(400,'Invalid provider argument');return value;}
-function part(value:unknown){return encodeURIComponent(text(value));}
+// Dot segments are resolved by URL parsing, so they would move a request to another provider path.
+function segment(value:string){if(value==='.'||value==='..')throw httpError(400,'Invalid provider argument');return encodeURIComponent(value);}
+function part(value:unknown){return segment(text(value));}
 function number(value:unknown,fallback:number){return typeof value==='number'&&Number.isInteger(value)&&value>0?value:fallback;}
 function repo(a:Record<string,unknown>){return `https://api.github.com/repos/${part(a.owner)}/${part(a.repo)}`;}
 function nativeDefinitions(provider:string):ToolDefinition[]{
  if(provider==='github')return [
   {name:'list_repositories',description:'List repositories visible to this GitHub account. Provider token repository permissions still apply.',read:true,schema:schema({page:{type:'integer',minimum:1,maximum:1000}}),request:a=>({url:`https://api.github.com/user/repos?per_page=50&page=${number(a.page,1)}`})},
   {name:'list_issues',description:'List issues in an explicitly selected GitHub repository.',read:true,schema:schema({owner:short,repo:short,state:{type:'string',enum:['open','closed','all']},page:{type:'integer',minimum:1,maximum:1000}},['owner','repo']),request:a=>({url:`${repo(a)}/issues?per_page=50&state=${part(a.state||'open')}&page=${number(a.page,1)}`})},
-  {name:'get_file',description:'Read file metadata/content from a selected GitHub repository. GitHub may return base64 content.',read:true,schema:schema({owner:short,repo:short,path:str,ref:short},['owner','repo','path']),request:a=>({url:`${repo(a)}/contents/${text(a.path).split('/').map(encodeURIComponent).join('/')}?ref=${part(a.ref||'HEAD')}`})},
+  {name:'get_file',description:'Read file metadata/content from a selected GitHub repository. GitHub may return base64 content.',read:true,schema:schema({owner:short,repo:short,path:str,ref:short},['owner','repo','path']),request:a=>({url:`${repo(a)}/contents/${text(a.path).split('/').map(segment).join('/')}?ref=${part(a.ref||'HEAD')}`})},
   {name:'create_issue',description:'Create an issue in the selected repository. Requires a one-use owner approval.',read:false,schema:schema({owner:short,repo:short,title:short,body:{type:'string',maxLength:20000}},['owner','repo','title']),request:a=>({url:`${repo(a)}/issues`,method:'POST',body:{title:text(a.title),body:a.body||''}})},
   {name:'comment_issue',description:'Add a comment to an issue. Requires a one-use owner approval.',read:false,schema:schema({owner:short,repo:short,issue_number:{type:'integer',minimum:1},body:{type:'string',minLength:1,maxLength:20000}},['owner','repo','issue_number','body']),request:a=>({url:`${repo(a)}/issues/${number(a.issue_number,0)}/comments`,method:'POST',body:{body:text(a.body)}})},
  ];

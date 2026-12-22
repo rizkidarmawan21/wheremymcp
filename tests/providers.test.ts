@@ -31,6 +31,20 @@ test('logout invalidates an OAuth exchange already in flight',async()=>{
  finally{hub.close();rmSync(dir,{recursive:true,force:true});}
 });
 
+test('GitHub repository paths cannot use dot segments to reach other API endpoints',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'hub-github-path-')),hub=new Hub(':memory:',randomBytes(32),loadConfig({HUB_DATA_DIR:dir}));const id=randomUUID();const requested:string[]=[];
+ const manager=new ProviderManager(hub,async(url:any)=>{requested.push(String(url));return Response.json({path:'docs/readme.md'});});
+ hub.db.prepare('INSERT INTO connection(id,provider,alias,status,credential,created_at) VALUES(?,?,?,?,?,?)').run(id,'github','work','connected',hub.seal(JSON.stringify({secret:'token'}),`connection:${id}`),Date.now());
+ try{
+  await assert.rejects(manager.nativeCall(id,'get_file',{owner:'octo',repo:'repo',path:'../../user/emails'}),/Invalid provider argument/);
+  await assert.rejects(manager.nativeCall(id,'get_file',{owner:'octo',repo:'repo',path:'docs/../../../user/keys'}),/Invalid provider argument/);
+  await assert.rejects(manager.nativeCall(id,'list_issues',{owner:'..',repo:'repo'}),/Invalid provider argument/);
+  assert.deepEqual(requested,[],'no provider request may be sent for a dot segment');
+  await manager.nativeCall(id,'get_file',{owner:'octo',repo:'repo',path:'docs/readme.md'});
+  assert.equal(requested.length,1);assert.match(requested[0]!,/^https:\/\/api\.github\.com\/repos\/octo\/repo\/contents\/docs\/readme\.md\?ref=HEAD$/);
+ }finally{hub.close();rmSync(dir,{recursive:true,force:true});}
+});
+
 test('an old provider 401 cannot disable a newly rotated credential',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'hub-provider-401-')),hub=new Hub(':memory:',randomBytes(32),loadConfig({HUB_DATA_DIR:dir}));const id=randomUUID();let release!:()=>void;const gate=new Promise<void>(r=>release=r);let entered!:()=>void;const started=new Promise<void>(r=>entered=r);
  const manager=new ProviderManager(hub,async()=>{entered();await gate;return new Response('{}',{status:401});});hub.db.prepare('INSERT INTO connection(id,provider,alias,status,credential,created_at) VALUES(?,?,?,?,?,?)').run(id,'github','work','connected',hub.seal(JSON.stringify({secret:'old'}),`connection:${id}`),Date.now());
