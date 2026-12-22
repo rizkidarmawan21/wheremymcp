@@ -30,7 +30,7 @@ export function Claim({ onDone }: { onDone: () => Promise<void> }) {
   return (
     <AuthCard
       title="Set up this instance"
-      description="Create the owner account with the one-time setup token. It expires 30 minutes after it was created."
+      description="Create the owner account with the one-time setup token. The token expires, by default after 30 minutes."
     >
       <Form
         submit="Create owner account"

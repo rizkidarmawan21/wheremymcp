@@ -400,6 +400,26 @@ test('owner uses skills, audit, backups, settings, security and logout through t
   } finally { await app.stop(); }
 });
 
+test('copy buttons work over plain HTTP, where browsers hide the clipboard API', {timeout: 60_000}, async () => {
+  const app = await startDashboard([]);
+  const {page} = app;
+  try {
+    await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'clipboard', {value: undefined}));
+    await page.goto(app.config.origin);
+    await page.getByLabel('Setup token').fill('local-browser-claim');
+    await page.getByLabel('Owner password').fill(password);
+    await page.getByRole('button', {name: 'Create owner account'}).click();
+    const codes = (await page.getByRole('dialog').locator('pre').first().innerText()).trim();
+    assert.equal(codes.split('\n').length, 10);
+    await page.getByRole('button', {name: 'Copy codes'}).click();
+    await page.getByRole('button', {name: 'Copied'}).waitFor();
+    await page.getByRole('button', {name: 'I saved it'}).click();
+    await page.getByLabel('Owner password').focus();
+    await page.keyboard.press('ControlOrMeta+V');
+    assert.equal(await page.getByLabel('Owner password').inputValue(), codes.replaceAll('\n', ' '));
+  } finally { await app.stop(); }
+});
+
 test('owner adds a command server, and controls are large enough to touch and easy to read', {timeout: 120_000}, async () => {
   const app = await startDashboard([]);
   const {page, hub, row, count, view, menu} = app;

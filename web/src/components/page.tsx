@@ -101,6 +101,22 @@ export function Status({ tone, children }: { tone: Tone; children: ReactNode }) 
   )
 }
 
+/** Browsers offer navigator.clipboard only over HTTPS or on localhost. Over HTTP in a VPN, copy from a selected field
+    instead; it sits next to the button, because an open dialog takes focus back from anything outside it. */
+async function copyText(text: string, button: HTMLElement) {
+  if (navigator.clipboard) return navigator.clipboard.writeText(text)
+  const field = document.createElement("textarea")
+  field.value = text
+  field.readOnly = true
+  field.className = "sr-only"
+  button.after(field)
+  field.select()
+  const copied = document.execCommand("copy")
+  field.remove()
+  button.focus()
+  if (!copied) throw new Error("The browser did not allow copying. Select the text and copy it manually.")
+}
+
 export function CopyButton({ text, label = "Copy", ...props }: { text: string; label?: string } & Omit<React.ComponentProps<typeof Button>, "onClick">) {
   const [copied, setCopied] = useState(false)
   return (
@@ -109,14 +125,14 @@ export function CopyButton({ text, label = "Copy", ...props }: { text: string; l
       variant="outline"
       size="sm"
       {...props}
-      onClick={() =>
-        attempt(async () => {
-          if (!navigator.clipboard) throw new Error("The clipboard is unavailable here. Select the text and copy it manually.")
-          await navigator.clipboard.writeText(text)
+      onClick={(event) => {
+        const button = event.currentTarget
+        void attempt(async () => {
+          await copyText(text, button)
           setCopied(true)
           setTimeout(() => setCopied(false), 2000)
         })
-      }
+      }}
     >
       {copied ? <CheckIcon /> : <CopyIcon />}
       {copied ? "Copied" : label}
