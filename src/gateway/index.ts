@@ -103,6 +103,8 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
  const stopped=()=>['true','1'].includes(hub.setting('emergency_stop')??'false');
  const getUpstream=(id:string):Upstream=>{const u=hub.db.prepare('SELECT * FROM upstream WHERE id=?').get(id) as Upstream|undefined;if(!u)fail('upstream_not_found',404);return u;};
  const getTool=(id:string):ToolRow=>{const tool=hub.db.prepare('SELECT * FROM tool WHERE id=?').get(id) as ToolRow|undefined;if(!tool)fail('tool_not_found',404);return tool;};
+ // A delegated request may point a stored credential only at the origin the owner pinned on that connection.
+ const assertPinnedOrigin=(connectionId:string,url:string):void=>{const row=hub.db.prepare('SELECT config FROM connection WHERE id=?').get(connectionId) as {config:string}|undefined;const pinned=row?JSON.parse(row.config).allowed_origin:undefined;if(typeof pinned!=='string'||pinned!==new URL(url).origin)fail('owner_required_for_connection',403);};
  const lock=(u:Upstream)=>{if(active>=8||locks.has(u.id))fail('upstream_busy',429);locks.add(u.id);active++;return ()=>{locks.delete(u.id);active--;};};
  const beginCall=(u:Upstream)=>{
   const breaker=breakers.get(u.id),trial=!!breaker&&breaker.failures>=breakerFailures;
@@ -198,6 +200,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   const allowed=b.allowed_private_ips??[];if(!Array.isArray(allowed)||allowed.some(ip=>typeof ip!=='string'))fail('invalid_private_exception');
   try{await validateTarget(b.url as string,allowed);}catch{fail('invalid_or_blocked_target');}
   if(b.connection_id!=null&&(typeof b.connection_id!=='string'||!hub.db.prepare("SELECT id FROM connection WHERE id=? AND status IN ('active','connected')").get(b.connection_id)))fail('invalid_connection');
+  if(b.connection_id!=null&&isDelegated(req))assertPinnedOrigin(b.connection_id as string,b.url as string);
   hub.db.prepare('INSERT INTO upstream(id,name,url,connection_id,status,allowed_private_ips,timeout_ms,created_at) VALUES(?,?,?,?,?,?,?,?)').run(id,b.name.trim(),b.url,b.connection_id??null,'pending_review',JSON.stringify(allowed),timeout,Date.now());audit('upstream.create',id);if(allowed.length)audit('upstream.private_exception',id,'success','exact_ip_allowlist');return {upstream:publicUpstream(getUpstream(id),req)};
  });
  app.post('/api/v1/upstreams/:id/refresh',{preHandler:requireOwner},async req=>({tools_count:(await refresh(getUpstream(identifier(req)),req)).tools_count}));
@@ -233,6 +236,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   const connectionId=b.connection_id===undefined?u.connection_id:b.connection_id;
   const connectionChanged=(connectionId??null)!==u.connection_id;
   if(connectionChanged&&connectionId!=null&&(typeof connectionId!=='string'||!hub.db.prepare("SELECT id FROM connection WHERE id=? AND status IN ('active','connected')").get(connectionId)))fail('invalid_connection');
+  if(isDelegated(req)&&connectionId!=null&&(connectionChanged||url!==u.url))assertPinnedOrigin(connectionId as string,url);
   const timeout=Number(b.timeout_ms??u.timeout_ms);if(!Number.isInteger(timeout)||timeout<100||timeout>60_000)fail('invalid_timeout');
   const urlChanged=url!==u.url,allowedChanged=JSON.stringify(allowed)!==JSON.stringify(JSON.parse(u.allowed_private_ips||'[]'));
   if(u.url.startsWith('native://')?(urlChanged||allowedChanged||connectionChanged):false)fail('native_server_binding_is_fixed');
@@ -271,7 +275,9 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   const rows=hub.db.prepare('SELECT '+columns+source+' ORDER BY tool.gateway_name LIMIT ? OFFSET ?').all(...values,q.limit,q.offset) as ToolRow[];
   return {items:rows.map(row=>q.include_metadata==='true'?parseTool(row):{...row,enabled:!!row.enabled}),total,next_offset:q.offset+q.limit<total?q.offset+q.limit:null};
  });
- app.post('/api/v1/tools/:id/approve',{preHandler:requireOwner},async req=>{const tool=getTool(identifier(req));if(hub.setting('import_requires_refresh:'+tool.upstream_id)==='true')fail('live_refresh_required',403);const b=body(req);if(!['read','write','delete'].includes(String(b.risk))||typeof b.enabled!=='boolean')fail('invalid_tool_approval');hub.db.prepare('UPDATE tool SET risk=?,enabled=?,approved_fingerprint=fingerprint,previous_metadata=NULL WHERE id=?').run(b.risk,b.enabled?1:0,tool.id);hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);audit('tool.approve',tool.id);return {tool:parseTool(getTool(tool.id))};});
+ app.post('/api/v1/tools/:id/approve',{preHandler:requireOwner},async req=>{const tool=getTool(identifier(req));if(hub.setting('import_requires_refresh:'+tool.upstream_id)==='true')fail('live_refresh_required',403);const b=body(req);if(!['read','write','delete'].includes(String(b.risk))||typeof b.enabled!=='boolean')fail('invalid_tool_approval');
+  const order:string[]=['read','write','delete'];if(isDelegated(req)&&order.indexOf(String(b.risk))<Math.max(order.indexOf(tool.risk),order.indexOf(classifyRisk(tool.name,JSON.parse(tool.annotations)))))fail('owner_required_for_lower_risk',403);
+  hub.db.prepare('UPDATE tool SET risk=?,enabled=?,approved_fingerprint=fingerprint,previous_metadata=NULL WHERE id=?').run(b.risk,b.enabled?1:0,tool.id);hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);audit('tool.approve',tool.id);return {tool:parseTool(getTool(tool.id))};});
  app.post('/api/v1/approvals',{preHandler:requireOwner},async req=>{const b=body(req);if(typeof b.client_id!=='string'||typeof b.tool_id!=='string'||!b.arguments||typeof b.arguments!=='object'||Array.isArray(b.arguments))fail('invalid_approval');const tool=getTool(b.tool_id);const c=hub.db.prepare('SELECT * FROM client WHERE id=?').get(b.client_id) as ClientRow|undefined;if(!c)fail('invalid_client');const u=authorization(c,tool);if(!needsApproval(tool.risk,u))fail('approval_not_required');const schema=JSON.parse(tool.input_schema);if(!schemaValidator(schema).compile(schema)(b.arguments))fail('invalid_arguments');const ttl=Number(b.ttl_seconds??120);if(!Number.isInteger(ttl)||ttl<1||ttl>300)fail('invalid_approval_ttl');const id=randomUUID();hub.db.prepare('INSERT INTO approval VALUES(?,?,?,?,?,NULL)').run(id,c.id,tool.id,argumentHash(b.arguments),Date.now()+ttl*1000);audit('approval.create',id);return {approval_id:id};});
 
  async function invoke(req:FastifyRequest,name:string,args:Record<string,unknown>,approval:unknown,cancel:AbortSignal):Promise<CallToolResult>{
