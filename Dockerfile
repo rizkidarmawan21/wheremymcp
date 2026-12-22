@@ -4,9 +4,11 @@ FROM ${NODE_IMAGE} AS build
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
+COPY web/package.json ./web/
 RUN npm ci
 COPY tsconfig.json ./
 COPY src ./src
+COPY web ./web
 RUN npm run build && npm prune --omit=dev --ignore-scripts
 FROM ${NODE_IMAGE} AS runtime
 RUN apt-get update && apt-get upgrade -y --no-install-recommends \
@@ -17,7 +19,7 @@ WORKDIR /app
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json ./
-COPY --chown=node:node public ./public
+COPY --from=build --chown=node:node /app/public ./public
 COPY deploy/container-init.sh /usr/local/bin/wheremymcp-init
 USER 1000:1000
 EXPOSE 8080

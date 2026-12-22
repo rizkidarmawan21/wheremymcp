@@ -49,7 +49,7 @@ export async function createApp(hub:Hub){
   });
   app.setErrorHandler((error,request,reply)=>{
     let status=(error as any).statusCode||500;let message='Request failed';
-    const discoveryMessages:Record<string,string>={upstream_auth_required:'MCP server authentication is missing, expired or rejected. Open Connections, authorize or update its account, then retry Auto approve tools.',upstream_discovery_failed:'Could not discover tools from this MCP server. Check its endpoint, server availability and tool schemas, then retry Refresh tools.'};
+    const discoveryMessages:Record<string,string>={upstream_auth_required:'MCP server authentication is missing, expired or rejected. Open Accounts, log in or update its credential, then enable the tools again.',upstream_discovery_failed:'Could not discover tools from this MCP server. Check its endpoint, server availability and tool schemas, then refresh the tool list.'};
     const discoveryCode=Object.hasOwn(discoveryMessages,(error as Error).message)?(error as Error).message:undefined;
     if(error instanceof z.ZodError){status=400;message='Invalid request: '+error.issues.slice(0,4).map(i=>i.path.join('.')||'body').join(', ');}
     else if((error as any).code?.startsWith('SQLITE_CONSTRAINT')){status=409;message='Record conflicts with existing state';}

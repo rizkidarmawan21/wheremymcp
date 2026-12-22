@@ -1,0 +1,96 @@
+export type Risk = "read" | "write" | "delete"
+export type Scope = "read" | "write" | "delete"
+
+export interface Server {
+  id: string
+  name: string
+  url: string
+  connection_id: string | null
+  status: string
+  allowed_private_ips: string[]
+  timeout_ms: number
+  created_at: number
+  write_policy: "approve" | "allow"
+}
+export interface Tool {
+  id: string
+  upstream_id: string
+  upstream_name: string
+  upstream_status: string
+  connection_id: string | null
+  name: string
+  gateway_name: string
+  description: string
+  input_schema: unknown
+  annotations: Record<string, unknown>
+  fingerprint: string
+  approved_fingerprint: string | null
+  previous_metadata: unknown
+  risk: Risk | "unreviewed"
+  enabled: number
+}
+export interface Connection {
+  id: string
+  provider: string
+  alias: string
+  status: string
+  identity: string
+  scopes: string[]
+  config: Record<string, unknown>
+  expires_at: number | null
+}
+export interface Profile {
+  id: string
+  name: string
+  slug: string
+  is_default: number
+}
+export interface Grant {
+  tool_id: string
+  connection_id: string | null
+  action_class: Risk
+}
+export interface Client {
+  id: string
+  name: string
+  kind: string
+  profile_id: string
+  status: string
+  expires_at: number | null
+  last_used: number | null
+  management_scopes: Scope[]
+}
+export interface LegacyManager {
+  id: string
+  name: string
+  scopes: Scope[]
+  status: string
+  expires_at: number
+  last_used: number | null
+}
+export interface AuditEvent {
+  id: string
+  ts: number
+  principal: string
+  action: string
+  resource: string
+  outcome: string
+  detail: string
+  latency_ms: number | null
+  profile_id?: string | null
+  account_id?: string | null
+  account_alias?: string | null
+}
+export interface Overview {
+  counts: Record<string, number>
+  emergency_stop: boolean
+  recent_events: AuditEvent[]
+}
+
+export const serverReady = (tool: Tool) =>
+  !!tool.enabled &&
+  tool.risk !== "unreviewed" &&
+  tool.upstream_status === "active" &&
+  tool.approved_fingerprint === tool.fingerprint
+export const drifted = (tool: Tool) => !!tool.approved_fingerprint && tool.approved_fingerprint !== tool.fingerprint
+export const usable = (connection: Connection) => ["active", "connected"].includes(connection.status)

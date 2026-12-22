@@ -34,3 +34,19 @@ test('overview recent events ship parsed metadata instead of raw audit JSON',asy
   assert.equal(event.action,'client.revoke');
  }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('overview activity counts tool calls per local day and fills empty days',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'hub-activity-'));const hub=new Hub(':memory:',randomBytes(32),loadConfig({HUB_DATA_DIR:dir}));const app=Fastify();await registerAdmin(app,hub,async()=>{});
+ try{
+  const add=(ts:number,outcome:string,action='tool.call')=>hub.db.prepare('INSERT INTO audit_event(id,ts,principal,action,resource,outcome,detail) VALUES(?,?,?,?,?,?,?)').run(randomUUID(),ts,'c',action,'t',outcome,'');
+  const midnight=Math.floor(Date.now()/86400_000)*86400_000,date=(ts:number)=>new Date(ts).toISOString().slice(0,10);
+  add(midnight-3600_000,'success');add(midnight-1800_000,'denied');add(midnight-1800_000,'failure');add(midnight-1800_000,'ok','client.create');add(midnight-40*86400_000,'success');
+  const utc=(await app.inject({url:'/api/v1/overview/activity?days=3'})).json().days;
+  assert.deepEqual(utc,[{date:date(midnight-2*86400_000),succeeded:0,failed:0},{date:date(midnight-86400_000),succeeded:1,failed:2},{date:date(midnight),succeeded:0,failed:0}]);
+  // In UTC+7 the same calls, made late in the UTC evening, belong to the next local day.
+  const jakarta=(await app.inject({url:'/api/v1/overview/activity?days=90&tz_offset=-420'})).json().days;
+  assert.equal(jakarta.length,90);assert.deepEqual(jakarta.find((day:any)=>day.date===date(midnight)),{date:date(midnight),succeeded:1,failed:2});
+  assert.equal(jakarta.reduce((sum:number,day:any)=>sum+day.succeeded,0),2);
+  assert.notEqual((await app.inject({url:'/api/v1/overview/activity?days=91'})).statusCode,200);
+ }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
+});

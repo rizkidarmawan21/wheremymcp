@@ -12,10 +12,10 @@ Management tools are built in. Do not register WhereMyMCP as an upstream or add 
 ## Setup
 
 1. Sign in to the owner dashboard and open **Agent clients**.
-2. For an existing client, choose **Edit management access**. For a new client, choose **Issue client token** and select the usual profile and client application.
-3. Set **Manage WhereMyMCP** to Read, Read + Write, or Read + Write + Delete. It starts off. Owner password and authenticator fields appear when permission is selected; MFA is required when enabled for the owner.
+2. For an existing client, choose **Management access** from its actions menu. For a new client, choose **Connect an agent** and select the usual profile and client application.
+3. Set **Manage this gateway** to **View settings** (Read), **View and change settings** (Read + Write) or **Full control** (Read + Write + Delete). It starts off. Owner password and authenticator fields appear when permission is selected; MFA is required when enabled for the owner.
 4. Save. Existing clients keep their token, endpoint and profile grants. New client tokens appear once. Reload the MCP client to refresh its tool list.
-5. Use **Client config** for the format of your client. Every format references the same `/mcp` endpoint and `WHEREMYMCP_TOKEN`.
+5. Use **Show configuration** for the format of your client. Every format references the same `/mcp` endpoint and `WHEREMYMCP_TOKEN`.
 
 ```toml
 [mcp_servers.wheremymcp]
@@ -29,7 +29,7 @@ One expiry, rotation and revocation controls both provider and management access
 
 ## Earlier installations
 
-Schema v4 preserves all existing client token hashes, grants and legacy management clients. Existing agent clients gain an empty management scope list; no client becomes an administrator automatically. Existing `/mcp/manage` connections continue to work with their `wmm_` token and original tool names. Their rotate/revoke controls remain visible in **Management MCP**. To consolidate, enable management on the agent client, verify its shared `/mcp` connection, then revoke the old separate management token.
+Schema v4 preserves all existing client token hashes, grants and legacy management clients. Existing agent clients gain an empty management scope list; no client becomes an administrator automatically. Existing `/mcp/manage` connections continue to work with their `wmm_` token and original tool names. Their rotate/revoke controls remain visible under **Agent clients**. To consolidate, enable management on the agent client, verify its shared `/mcp` connection, then revoke the old separate management token.
 
 ## Tools and scopes
 

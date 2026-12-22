@@ -17,7 +17,7 @@ Development release. Review the [current limitations](#current-limitations) befo
 | Capability | What you control |
 | --- | --- |
 | MCP gateway | Register remote Streamable HTTP servers and discover their tools through one `/mcp` endpoint. |
-| Tool approval | Auto approve current tools from selected trusted servers in bulk, or review individually. Metadata changes quarantine affected tools until explicitly approved again. |
+| Tool approval | Enable the current tools of selected trusted servers in bulk, or review them one by one. Metadata changes quarantine affected tools until explicitly approved again. |
 | Profiles and clients | Select whole MCP servers or all available tools for a profile. Exact tools and account bindings stay enforced. Issue, rotate, expire or revoke client tokens. |
 | Multiple accounts | Keep account connections under distinct aliases and stable IDs, with encrypted provider credentials. |
 | Write policy | Let write tools of a trusted server run directly, or require approval for each call. Delete tools always need approval. |
@@ -71,14 +71,13 @@ Log in and enable authenticator MFA under **Security**. Owner claim closes boots
 
 ### 3. Configure your first client
 
-1. In **Connections**, add the credentials required by your server. An unauthenticated server can use no connection.
-2. In **MCP servers**, register the remote endpoint and select its connection if needed.
-3. In **MCP servers**, select the servers you trust and choose **Auto approve selected servers**. Confirm server trust. The batch refreshes discovery and enables current tools using their annotations. Manual **Tool review** remains available for individual overrides.
-4. In **Profiles & grants**, open **Default → Edit tool access**. Select entire MCP servers or **Select all available**, then **Save access**. A new profile is optional.
-5. In **Agent clients**, issue a token bound to that profile. Save it when it appears.
-6. Generate the client configuration, set the token in the client's environment and connect to `/mcp`.
+1. If your server needs a credential, add it under **Accounts**.
+2. Under **MCP servers**, choose **Add server** and enter its URL. Leave **I trust this server** on to enable its current tools, and **Give the Default profile access** on to let agents use them.
+3. To limit which tools agents get, open **Profiles** and choose **Edit tools**. To correct how a tool is classified, use **Tools**.
+4. Under **Agent clients**, choose **Connect an agent**. Save the token when it appears, and copy the configuration for your agent.
+5. Set the token as `WHEREMYMCP_TOKEN` in the client's environment and connect to `/mcp`.
 
-Write and delete calls also require approval through **One-use approvals**. Pass the returned approval ID as `_meta.wheremymcp_approval_id` on the tool call. See [gateway compatibility](docs/compatibility/gateway.md) for protocol details and limits.
+Delete calls always need approval under **Approvals**. Write calls need it too, unless the server lets write tools run directly. Pass the returned approval ID as `_meta.wheremymcp_approval_id` on the tool call. See [gateway compatibility](docs/compatibility/gateway.md) for protocol details and limits.
 
 ## Connect an agent
 
@@ -98,7 +97,7 @@ The dashboard also generates configurations for Claude Code, Cursor, Gemini, Her
 
 ## Manage WhereMyMCP through MCP
 
-Keep the same `/mcp` URL and client token used for provider tools. In **Agent clients**, choose **Edit management access** on the client you want to authorize, or select management access while issuing a client token. Management starts off. Choose Read for inspection, Read + Write for configuration changes, or Read + Write + Delete for full management. Confirm your owner password and authenticator code when MFA is enabled.
+Keep the same `/mcp` URL and client token used for provider tools. In **Agent clients**, choose **Management access** from the actions of the client you want to authorize, or set it while connecting an agent. Management starts off. Choose **View settings**, **View and change settings** or **Full control**. Confirm your owner password and authenticator code when MFA is enabled.
 
 ```toml
 [mcp_servers.wheremymcp]
@@ -106,7 +105,7 @@ url = "http://127.0.0.1:8080/mcp"
 bearer_token_env_var = "WHEREMYMCP_TOKEN"
 ```
 
-Existing client configuration needs no new token, URL or second MCP entry when you enable management access. Reload the client's MCP connection to refresh its tools. **Client config** generates the format for each supported client. Provider tools remain controlled by the client's profile; built-in `wheremymcp_manage_*` tools follow its management permissions.
+Existing client configuration needs no new token, URL or second MCP entry when you enable management access. Reload the client's MCP connection to refresh its tools. **Show configuration** generates the format for each supported client. Provider tools remain controlled by the client's profile; built-in `wheremymcp_manage_*` tools follow its management permissions.
 
 Example request: “Register this MCP server, approve its current tools, and give Default access to that server.” Management Write can issue ordinary agent tokens and change access; treat it as configuration administration. Only the owner can grant management access or rotate a management-enabled client token. Provider consent and owner security stay in the dashboard. Earlier separate `/mcp/manage` connections remain compatible. See [Management MCP](docs/management-mcp.md) for scopes, tools and migration.
 
@@ -170,7 +169,7 @@ Existing installations created under the former UnifyMCP name must retain their 
 
 ## Development
 
-WhereMyMCP uses TypeScript, Fastify, SQLite WAL and a browser UI built with native JavaScript and CSS. Node.js 22.19.0+ and npm are required. Native SQLite and Argon2 dependencies may need a compiler toolchain when prebuilt binaries are unavailable.
+WhereMyMCP uses TypeScript, Fastify, SQLite WAL and an owner dashboard built with React, Tailwind CSS and shadcn/ui. Node.js 22.19.0+ and npm are required. Native SQLite and Argon2 dependencies may need a compiler toolchain when prebuilt binaries are unavailable.
 
 ```sh
 npm ci
@@ -181,12 +180,14 @@ npm run build
 npm run cli -- --help
 ```
 
+To work on the dashboard, run `npm run dev` and `npm run dev:web` side by side; the second one reloads on every change and passes API calls to port 8080.
+
 On Linux, Chromium may also need system dependencies; CI uses `npx playwright install --with-deps chromium`. For running from source, configure the data directory and external master-key path using the [installation guide](docs/install/README.md).
 
 ```text
 src/            API, authentication, vault, providers and CLI
 src/gateway/    MCP transport, discovery and call policy
-public/         Owner dashboard
+web/            Owner dashboard source; `npm run build:web` writes it to public/
 tests/          Unit, integration, browser and container checks
 deploy/         Container initialization, proxy example and Helm chart
 docs/           Installation, integrations and API guides

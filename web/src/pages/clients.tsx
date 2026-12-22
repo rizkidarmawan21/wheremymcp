@@ -1,0 +1,349 @@
+import { useState } from "react"
+import { BotIcon, MoreHorizontalIcon, PlusIcon } from "lucide-react"
+import { toast } from "sonner"
+
+import { useDialogs } from "@/components/dialogs"
+import { Form, useOwnerFields, type FieldSpec } from "@/components/form"
+import { Code, EmptyState, Load, PageHeader, ReloadButton, Status } from "@/components/page"
+import { SaveSecret } from "@/components/secret"
+import { Button } from "@/components/ui/button"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { Label } from "@/components/ui/label"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Skeleton } from "@/components/ui/skeleton"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { useQuery, v1 } from "@/lib/api"
+import { formatAgo, formatDate } from "@/lib/format"
+import type { Client, LegacyManager, Profile, Scope } from "@/lib/types"
+
+const kinds: Record<string, string> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  opencode: "OpenCode",
+  pi: "Pi",
+  hermes: "Hermes",
+  cursor: "Cursor",
+  gemini: "Gemini CLI",
+  other: "Other",
+}
+const managementLabels: Record<string, string> = {
+  "": "Off",
+  read: "View settings",
+  "read,write": "View and change settings",
+  "read,write,delete": "Full control",
+}
+const managementField = (scopes: Scope[] = []): FieldSpec => {
+  const value = scopes.join(",")
+  return {
+    name: "management",
+    label: "Manage this gateway",
+    type: "select",
+    value,
+    options: Object.entries({ ...managementLabels, ...(value in managementLabels ? {} : { [value]: scopes.join(", ") }) }).map(([key, label]) => ({ value: key, label })),
+    hint: "Optional. Lets the agent add servers and change access through this same connection.",
+  }
+}
+const withScopes = ({ management, ...data }: Record<string, any>) => ({ ...data, management_scopes: management ? management.split(",") : [] })
+const expired = (client: { expires_at: number | null }) => !!client.expires_at && client.expires_at <= Date.now()
+
+function ClientStatus({ client }: { client: { status: string; expires_at: number | null } }) {
+  if (client.status !== "active") return <Status tone="neutral">Revoked</Status>
+  return expired(client) ? <Status tone="warn">Expired</Status> : <Status tone="good">Active</Status>
+}
+
+/** The configuration never contains the token; it reads WHEREMYMCP_TOKEN from the environment. */
+function Config({ client }: { client: Client }) {
+  const [kind, setKind] = useState(client.kind)
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center gap-2">
+        <Label htmlFor="config-kind">Configuration for</Label>
+        <NativeSelect id="config-kind" value={kind} onChange={(event) => setKind(event.target.value)}>
+          {Object.entries(kinds).map(([value, label]) => (
+            <NativeSelectOption key={value} value={value}>
+              {label}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+      </div>
+      <Snippet key={kind} id={client.id} kind={kind} />
+    </div>
+  )
+}
+
+function Snippet({ id, kind }: { id: string; kind: string }) {
+  const query = useQuery(() => v1<{ snippet: string; path: string | null; instructions: string }>(`clients/${id}/config?kind=${kind}`))
+  if (query.error) return <p role="alert" className="text-destructive">{query.error.message}</p>
+  if (!query.data) return <Skeleton className="h-32 w-full" />
+  return (
+    <div className="space-y-2">
+      {query.data.path && (
+        <p>
+          Add this to <code className="font-mono text-xs">{query.data.path}</code>:
+        </p>
+      )}
+      <Code value={query.data.snippet} copy="Copy configuration" />
+      <p className="text-muted-foreground">{query.data.instructions}</p>
+    </div>
+  )
+}
+
+export function ClientsPage() {
+  const { open, close, confirm } = useDialogs()
+  const managing = (values: Record<string, unknown>) => !!values.management
+  const stepUp = useOwnerFields(managing)
+  const ownerFields = useOwnerFields()
+  const query = useQuery(async () => {
+    const [clients, profiles, legacy] = await Promise.all([
+      v1<{ clients: Client[] }>("clients"),
+      v1<{ profiles: Profile[] }>("profiles"),
+      v1<{ clients: LegacyManager[] }>("management/clients"),
+    ])
+    return { clients: clients.clients, profiles: profiles.profiles, legacy: legacy.clients }
+  })
+
+  const showToken = (client: Client, token: string) =>
+    open({
+      title: "Save this token",
+      description: "It is shown only once. Set it as WHEREMYMCP_TOKEN in the environment of your agent.",
+      sticky: true,
+      wide: true,
+      body: (
+        <SaveSecret value={token} copy="Copy token">
+          <Config client={client} />
+        </SaveSecret>
+      ),
+    })
+
+  const add = (profiles: Profile[]) =>
+    open({
+      title: "Connect an agent",
+      description: "Use a separate token for each agent, so you can revoke one without touching the others.",
+      body: (
+        <Form
+          submit="Create token"
+          fields={[
+            { name: "kind", label: "Agent", type: "select", options: Object.entries(kinds).map(([value, label]) => ({ value, label })) },
+            { name: "name", label: "Name", required: true, maxLength: 100, placeholder: "claude-laptop" },
+            { name: "profile_id", label: "Profile", type: "select", required: true, value: profiles.find((profile) => profile.is_default)?.id, options: profiles.map((profile) => ({ value: profile.id, label: profile.name })), hint: "Decides which tools this agent can use." },
+            { name: "ttl_days", label: "Expires after (days)", type: "number", min: 1, max: 3650, hint: "Leave empty for no expiry." },
+            managementField(),
+            ...stepUp,
+          ]}
+          onSubmit={async (data) => {
+            const created = await v1<{ client: Client; token: string }>("clients", "POST", withScopes(data))
+            showToken(created.client, created.token)
+            await query.reload()
+          }}
+        />
+      ),
+    })
+
+  const rotate = (client: Client) => {
+    const run = async (body?: unknown) => {
+      const { token } = await v1<{ token: string }>(`clients/${client.id}/rotate`, "POST", body)
+      showToken(client, token)
+      await query.reload()
+    }
+    const description = "The current token stops working at once. You then get a new one to put in your agent."
+    if (client.management_scopes.length)
+      open({ title: `Replace the token of ${client.name}?`, description, body: <Form submit="Replace token" fields={ownerFields} onSubmit={run} /> })
+    else confirm({ title: `Replace the token of ${client.name}?`, description, action: "Replace token", run })
+  }
+
+  return (
+    <>
+      <PageHeader title="Agent clients" description="Each agent connects with its own token and gets the tools of its profile.">
+        <ReloadButton query={query} />
+        <Button disabled={!query.data} onClick={() => add(query.data!.profiles)}>
+          <PlusIcon />
+          Connect an agent
+        </Button>
+      </PageHeader>
+      <Load query={query}>
+        {({ clients, profiles, legacy }) => (
+          <>
+            {clients.length ? (
+              <div className="overflow-hidden rounded-xl border">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Client</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead className="hidden sm:table-cell">Profile</TableHead>
+                      <TableHead className="hidden md:table-cell">Management</TableHead>
+                      <TableHead className="hidden md:table-cell">Last used</TableHead>
+                      <TableHead className="hidden lg:table-cell">Expires</TableHead>
+                      <TableHead className="w-10">
+                        <span className="sr-only">Actions</span>
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {clients.map((client) => (
+                      <TableRow key={client.id}>
+                        <TableCell className="max-w-40 sm:max-w-64">
+                          <p className="truncate font-medium">{client.name}</p>
+                          <p className="text-xs text-muted-foreground">{kinds[client.kind] ?? client.kind}</p>
+                        </TableCell>
+                        <TableCell>
+                          <ClientStatus client={client} />
+                        </TableCell>
+                        <TableCell className="hidden sm:table-cell">{profiles.find((profile) => profile.id === client.profile_id)?.name}</TableCell>
+                        <TableCell className="hidden md:table-cell">{managementLabels[client.management_scopes.join(",")] ?? client.management_scopes.join(", ")}</TableCell>
+                        <TableCell className="hidden md:table-cell">{formatAgo(client.last_used)}</TableCell>
+                        <TableCell className="hidden lg:table-cell">{formatDate(client.expires_at)}</TableCell>
+                        <TableCell>
+                          <DropdownMenu modal={false}>
+                            <DropdownMenuTrigger asChild>
+                              <Button variant="ghost" size="icon" aria-label={`Actions for ${client.name}`}>
+                                <MoreHorizontalIcon />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-52">
+                              <DropdownMenuItem onSelect={() => open({ title: `Set up ${client.name}`, wide: true, body: <Config client={client} /> })}>Show configuration</DropdownMenuItem>
+                              <DropdownMenuItem
+                                onSelect={() =>
+                                  open({
+                                    title: `Management access of ${client.name}`,
+                                    description: "Reload the agent's MCP connection afterwards to update its tools.",
+                                    body: (
+                                      <Form
+                                        submit="Save"
+                                        fields={[managementField(client.management_scopes), ...stepUp]}
+                                        onSubmit={async (data) => {
+                                          await v1(`clients/${client.id}/management`, "PUT", withScopes(data))
+                                          close()
+                                          toast.success("Management access saved.")
+                                          await query.reload()
+                                        }}
+                                      />
+                                    ),
+                                  })
+                                }
+                              >
+                                Management access
+                              </DropdownMenuItem>
+                              {!expired(client) && <DropdownMenuItem onSelect={() => rotate(client)}>{client.status === "active" ? "Replace token" : "Reactivate with a new token"}</DropdownMenuItem>}
+                              {client.status === "active" && (
+                                <>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem
+                                    variant="destructive"
+                                    onSelect={() =>
+                                      confirm({
+                                        title: `Revoke ${client.name}?`,
+                                        description: "This agent loses access at once.",
+                                        action: "Revoke client",
+                                        destructive: true,
+                                        run: async () => {
+                                          await v1(`clients/${client.id}/revoke`, "POST")
+                                          await query.reload()
+                                        },
+                                      })
+                                    }
+                                  >
+                                    Revoke
+                                  </DropdownMenuItem>
+                                </>
+                              )}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            ) : (
+              <EmptyState icon={<BotIcon />} title="No agents connected" description="Create a token, then paste the generated configuration into Claude Code, Codex, OpenCode or another agent.">
+                <Button onClick={() => add(profiles)}>Connect an agent</Button>
+              </EmptyState>
+            )}
+            {legacy.length > 0 && <Legacy managers={legacy} reload={query.reload} />}
+          </>
+        )}
+      </Load>
+    </>
+  )
+}
+
+function Legacy({ managers, reload }: { managers: LegacyManager[]; reload: () => Promise<void> }) {
+  const { open, confirm } = useDialogs()
+  const ownerFields = useOwnerFields()
+  return (
+    <section className="space-y-3">
+      <div className="max-w-prose space-y-1">
+        <h2 className="font-semibold">Older management tokens</h2>
+        <p className="text-sm text-muted-foreground">These still use the separate /mcp/manage address. Give an agent client management access instead, then revoke them.</p>
+      </div>
+      <ul className="divide-y rounded-xl border">
+        {managers.map((manager) => (
+          <li key={manager.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-medium">{manager.name}</p>
+              <p className="text-xs text-muted-foreground">
+                {manager.scopes.join(", ")}. Expires {formatDate(manager.expires_at)}.
+              </p>
+            </div>
+            <ClientStatus client={manager} />
+            {manager.status === "active" && !expired(manager) && (
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    open({
+                      title: `Replace the token of ${manager.name}?`,
+                      description: "The current token stops working at once.",
+                      body: (
+                        <Form
+                          submit="Replace token"
+                          fields={ownerFields}
+                          onSubmit={async (data) => {
+                            const result = await v1<{ token: string; config: string }>(`management/clients/${manager.id}/rotate`, "POST", data)
+                            open({
+                              title: "Save this token",
+                              description: "It is shown only once. Set it as WHEREMYMCP_MANAGEMENT_TOKEN in the environment of your agent.",
+                              sticky: true,
+                              body: (
+                                <SaveSecret value={result.token} copy="Copy token">
+                                  <Code value={result.config} copy="Copy configuration" />
+                                </SaveSecret>
+                              ),
+                            })
+                            await reload()
+                          }}
+                        />
+                      ),
+                    })
+                  }
+                >
+                  Replace token
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    confirm({
+                      title: `Revoke ${manager.name}?`,
+                      description: "This token loses management access at once.",
+                      action: "Revoke token",
+                      destructive: true,
+                      run: async () => {
+                        await v1(`management/clients/${manager.id}/revoke`, "POST")
+                        await reload()
+                      },
+                    })
+                  }
+                >
+                  Revoke
+                </Button>
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}

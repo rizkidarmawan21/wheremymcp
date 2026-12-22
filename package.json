@@ -7,13 +7,19 @@
   "engines": {
     "node": ">=22.19.0"
   },
+  "workspaces": [
+    "web"
+  ],
   "scripts": {
     "dev": "tsx watch src/main.ts",
-    "build": "tsc",
+    "dev:web": "npm run dev -w web",
+    "build": "tsc && npm run build:web",
+    "build:web": "npm run build -w web",
     "start": "node dist/main.js",
     "cli": "tsx src/cli.ts",
+    "pretest": "npm run build:web",
     "test": "tsx --test tests/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && npm run typecheck -w web"
   },
   "dependencies": {
     "@fastify/cookie": "11.1.3",

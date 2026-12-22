@@ -43,6 +43,7 @@ Database tables are defined in `src/core.ts`. All opaque IDs are UUID strings un
 - `GET /auth/session` returns `{authenticated,csrf_token?,mfa_enabled}`. CSRF token is encrypted in its session row.
 - `POST /auth/logout`, `POST /auth/mfa/setup` returns `{secret,uri,qr_svg}`, `POST /auth/mfa/enable` body `{totp}`, `POST /auth/mfa/disable` body `{password,totp}`.
 - `GET /api/v1/overview` returns `{counts,emergency_stop,recent_events}`.
+- `GET /api/v1/overview/activity?days=14&tz_offset=0` returns `{days:[{date,succeeded,failed}]}`: tool calls per local day, oldest first, at most 90 days. `tz_offset` follows JavaScript `Date.getTimezoneOffset()`.
 - `GET|POST /api/v1/profiles`; POST `{name,slug?}`.
 - `GET /api/v1/profiles/:id` returns profile with `grants`; `PUT /api/v1/profiles/:id/grants` body `{grants:[{tool_id,connection_id,action_class}]}`.
 - `POST /api/v1/profiles/:id/clone` body `{name,slug?}`.

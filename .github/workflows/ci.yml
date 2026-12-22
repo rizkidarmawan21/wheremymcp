@@ -24,7 +24,7 @@ jobs:
       - run: npm run build
       - run: npm audit --audit-level=high
       - name: Static security analysis
-        run: docker run --rm -v "$PWD:/src:ro" semgrep/semgrep:1.107.0 semgrep scan --config /src/.github/semgrep.yml --error /src/src /src/public/app.js
+        run: docker run --rm -v "$PWD:/src:ro" semgrep/semgrep:1.107.0 semgrep scan --config /src/.github/semgrep.yml --error /src/src /src/web/src
       - name: Compose validation
         run: docker compose config --quiet
       - name: Helm validation

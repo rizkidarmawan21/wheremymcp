@@ -151,8 +151,8 @@ test('MCP discovery explains missing account authorization without exposing cred
  const result=await send('POST',`/api/v1/upstreams/${created.json().upstream.id}/auto-approve-tools`,{trust_server:true});
  assert.equal(result.statusCode,403,result.body);
  assert.equal(result.json().error,'upstream_auth_required');
- assert.match(result.json().message,/Connections/);
- assert.match(result.json().message,/authoriz/i);
+ assert.match(result.json().message,/Open Accounts/);
+ assert.match(result.json().message,/log in or update its credential/);
  assert.equal(result.body.includes('credential-error-canary'),false);
  assert.ok(result.json().request_id);
 });

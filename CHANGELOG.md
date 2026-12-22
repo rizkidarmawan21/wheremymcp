@@ -2,6 +2,7 @@
 
 ## Unreleased — 0.1.0 candidate
 
+- New owner dashboard built with React and shadcn/ui: adding a server can enable its tools and grant the Default profile in one step, and the overview charts tool calls. Building from source now builds the dashboard too.
 - Write policy per server: the owner can let write tools of a trusted server run without per-call approval. Delete tools always need approval.
 - Readable tool names, `<server>__<tool>`. Existing generated names change on upgrade; clients must reload their tool list.
 - Up to 8 parallel calls per server, automatic recovery after outages, and specific error codes for agents.
