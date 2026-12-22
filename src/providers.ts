@@ -190,7 +190,7 @@ type ToolDefinition={name:string;description:string;read:boolean;schema:Record<s
 const str={type:'string',minLength:1,maxLength:4096};const short={type:'string',minLength:1,maxLength:200};
 function schema(properties:Record<string,unknown>,required:string[]=[]){return {type:'object',properties,required,additionalProperties:false};}
 function text(value:unknown):string{if(typeof value!=='string'||!value||value.length>20000)throw httpError(400,'Invalid provider argument');return value;}
-// Dot segments are resolved by URL parsing, so they would move a request to another provider path.
+// Each value is one path segment of the provider URL, so the relative names '.' and '..' are refused.
 function segment(value:string){if(value==='.'||value==='..')throw httpError(400,'Invalid provider argument');return encodeURIComponent(value);}
 function part(value:unknown){return segment(text(value));}
 function number(value:unknown,fallback:number){return typeof value==='number'&&Number.isInteger(value)&&value>0?value:fallback;}
