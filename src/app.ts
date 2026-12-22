@@ -49,13 +49,13 @@ export async function createApp(hub:Hub){
   });
   app.setErrorHandler((error,request,reply)=>{
     let status=(error as any).statusCode||500;let message='Request failed';
-    const discoveryMessages:Record<string,string>={upstream_auth_required:'MCP server authentication is missing, expired or rejected. Open Accounts, log in or update its credential, then enable the tools again.',upstream_discovery_failed:'Could not discover tools from this MCP server. Check its endpoint, server availability and tool schemas, then refresh the tool list.'};
+    const discoveryMessages:Record<string,string>={upstream_start_failed:'The command of this MCP server could not be started.',upstream_auth_required:'MCP server authentication is missing, expired or rejected. Open Accounts, log in or update its credential, then enable the tools again.',upstream_discovery_failed:'Could not discover tools from this MCP server. Check its endpoint, server availability and tool schemas, then refresh the tool list.'};
     const discoveryCode=Object.hasOwn(discoveryMessages,(error as Error).message)?(error as Error).message:undefined;
     if(error instanceof z.ZodError){status=400;message='Invalid request: '+error.issues.slice(0,4).map(i=>i.path.join('.')||'body').join(', ');}
     else if((error as any).code?.startsWith('SQLITE_CONSTRAINT')){status=409;message='Record conflicts with existing state';}
     else if(status<500){message=(error as Error).message;}
     else if(status===503){message='Service temporarily unavailable';}
-    if(discoveryCode)message=discoveryMessages[discoveryCode]!;
+    if(discoveryCode)message=[discoveryMessages[discoveryCode],(error as {detail?:string}).detail].filter(Boolean).join(' ');
     if(status>=500)hub.audit({action:'http.error',outcome:'error',detail:'internal_error'});
     reply.code(status).send({error:discoveryCode??(status===429?'rate_limited':status===400?'invalid_request':status===401?'unauthorized':status===403?'forbidden':'request_failed'),message,request_id:request.id});
   });

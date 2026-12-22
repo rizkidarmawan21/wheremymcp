@@ -15,7 +15,7 @@ export interface ClientRow { id: string; name: string; kind: string; profile_id:
 export function hashToken(value: string): string { return createHash('sha256').update(value).digest('hex'); }
 export function httpError(statusCode: number, message: string): Error & {statusCode:number} { return Object.assign(new Error(message), { statusCode }); }
 export function equalSecret(a: string, b: string): boolean { return timingSafeEqual(Buffer.from(hashToken(a)), Buffer.from(hashToken(b))); }
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 const schema = `
 CREATE TABLE owner(id INTEGER PRIMARY KEY CHECK(id=1),password_hash TEXT NOT NULL,totp_secret TEXT,mfa_enabled INTEGER NOT NULL DEFAULT 0,last_totp_step INTEGER,created_at INTEGER NOT NULL);
@@ -86,6 +86,10 @@ const migrations: Migration[] = [
     const rename = db.prepare('UPDATE tool SET gateway_name=? WHERE id=?');
     const rows = db.prepare('SELECT t.id,t.name,t.gateway_name,t.upstream_id,u.name AS server FROM tool t JOIN upstream u ON u.id=t.upstream_id ORDER BY u.created_at,u.id,t.name').all() as {id:string;name:string;gateway_name:string;upstream_id:string;server:string}[];
     for (const row of rows) if (LEGACY_GATEWAY_NAME.test(row.gateway_name)) rename.run(gatewayToolName(row.upstream_id, row.server, row.name, name => !!taken.get(name)), row.id);
+  }},
+  { version: 6, up: db => {
+    // Encrypted command, arguments and environment of a server that the gateway starts itself.
+    db.exec('ALTER TABLE upstream ADD COLUMN launch TEXT');
   }},
 ];
 

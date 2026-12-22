@@ -166,7 +166,7 @@ test('merged provider and management discovery paginates without duplicates and 
  f.hub.db.prepare("INSERT INTO upstream(id,name,url,status,created_at) VALUES('fixture','Fixture','https://example.invalid/mcp','active',0)").run();
  for(let i=0;i<65;i++){const id='fixture-'+i;f.hub.db.prepare(`INSERT INTO tool(id,upstream_id,name,gateway_name,input_schema,fingerprint,approved_fingerprint,risk,enabled) VALUES(?,'fixture',?,?,'{"type":"object"}','fp','fp','read',1)`).run(id,id,id);f.hub.db.prepare("INSERT INTO profile_grant VALUES(?,?,NULL,'read')").run(profileId,id);}
  const all=await c.listTools(),first=await c.listTools({cursor:'0'}),second=await c.listTools({cursor:first.nextCursor});assert.equal(all.tools.length,75);assert.equal(first.tools.length,64);assert.equal(second.tools.length,11);assert.equal(second.nextCursor,undefined);assert.equal(new Set([...first.tools,...second.tools].map(tool=>tool.name)).size,75);
- f.hub.setSetting('emergency_stop','true');assert.equal((await c.listTools()).tools.length,10);assert.equal(value(await c.callTool({name:'wheremymcp_manage_diagnostics_get',arguments:{}})).schema_version,5);await assert.rejects(c.callTool({name:'fixture-0',arguments:{}}));
+ f.hub.setSetting('emergency_stop','true');assert.equal((await c.listTools()).tools.length,10);assert.equal(value(await c.callTool({name:'wheremymcp_manage_diagnostics_get',arguments:{}})).schema_version,6);await assert.rejects(c.callTool({name:'fixture-0',arguments:{}}));
 });
 
 test('unified management issuance requires the owner second factor when MFA is enabled',async t=>{

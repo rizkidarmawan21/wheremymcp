@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import {randomBytes} from 'node:crypto';
+import {createServer} from 'node:http';
+import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {Client,StreamableHTTPClientTransport} from '@modelcontextprotocol/client';
+import {createApp} from '../src/app.js';
+import {exportConfig,importConfig,rotateMasterKey} from '../src/backup.js';
+import {loadConfig} from '../src/config.js';
+import {Hub} from '../src/core.js';
+
+const password='Correct-horse.battery/staple-2026',secret='stdio-secret-canary',script=fileURLToPath(new URL('./fixtures/stdio-server.mjs',import.meta.url));
+const alive=(pid:number)=>{try{process.kill(pid,0);return true;}catch{return false;}};
+async function until(check:()=>boolean,message:string){for(let i=0;i<100;i++){if(check())return;await new Promise(resolve=>setTimeout(resolve,50));}assert.fail(message);}
+
+async function fixture(t:any){
+ const port=await new Promise<number>(resolve=>{const probe=createServer().listen(0,'127.0.0.1',()=>{const {port}=probe.address() as {port:number};probe.close(()=>resolve(port));});});
+ const dir=mkdtempSync(join(tmpdir(),'hub-stdio-')),key=randomBytes(32),config=loadConfig({HUB_DATA_DIR:dir,HUB_PORT:String(port)}),log=join(dir,'starts');
+ writeFileSync(config.bootstrapTokenFile,'setup-test-token',{mode:0o600});writeFileSync(config.masterKeyFile,key,{mode:0o600});writeFileSync(log,'');
+ const hub=new Hub(join(dir,'hub.sqlite'),key,config),app=await createApp(hub);await app.listen({host:'127.0.0.1',port});
+ const headers={host:`127.0.0.1:${port}`};
+ await app.inject({method:'POST',url:'/setup/claim',headers,payload:{setup_token:'setup-test-token',password}});
+ const login=await app.inject({method:'POST',url:'/auth/session',headers,payload:{password}});
+ const owner={...headers,cookie:String(login.headers['set-cookie']).split(';')[0]!,'x-csrf-token':login.json().csrf_token};
+ const send=(method:string,url:string,payload?:any)=>app.inject({method:method as any,url:'/api/v1/'+url,headers:owner,payload});
+ const ok=async(method:string,url:string,payload?:any)=>{const response=await send(method,url,payload);assert.ok(response.statusCode<300,response.body);return response.json();};
+ const clients:Client[]=[];
+ let closed=false;const close=async()=>{if(closed)return;closed=true;await Promise.all(clients.map(client=>client.close().catch(()=>{})));await app.close();hub.close();};
+ t.after(async()=>{await close();rmSync(dir,{recursive:true,force:true});});
+ const launch={command:process.execPath,args:[script,'--mode','a b'],env:{API_TOKEN:secret,FIXTURE_LOG:log}};
+ const add=async(extra:any={})=>(await ok('POST','upstreams',{name:'Local tools',...launch,password,...extra})).upstream;
+ const connect=async(management_scopes:string[]=[])=>{
+  const {token}=await ok('POST','clients',{name:'agent',kind:'codex',profile_id:hub.db.prepare('SELECT id FROM profile').pluck().get(),management_scopes,...(management_scopes.length?{password}:{})});
+  const client=new Client({name:'test',version:'1'});clients.push(client);
+  await client.connect(new StreamableHTTPClientTransport(new URL(config.origin+'/mcp'),{requestInit:{headers:{authorization:'Bearer '+token}}}));
+  return client;
+ };
+ const grantAll=()=>{for(const tool of hub.db.prepare('SELECT * FROM tool WHERE enabled=1').all() as any[])hub.db.prepare('INSERT OR REPLACE INTO profile_grant SELECT id,?,NULL,? FROM profile').run(tool.id,tool.risk);};
+ const inspect=async(client:Client,text='hi')=>JSON.parse(((await client.callTool({name:'local_tools__inspect',arguments:{text}})).content[0] as any).text);
+ const starts=()=>readFileSync(log,'utf8').trim().split('\n').filter(Boolean).map(Number);
+ return {dir,config,hub,app,send,ok,add,connect,grantAll,inspect,starts,close,launch};
+}
+
+test('a command server runs one process without a shell, with only the owner\'s variables, and hides secrets',async t=>{
+ process.env.HUB_TEST_CANARY='gateway-environment-canary';t.after(()=>{delete process.env.HUB_TEST_CANARY;});
+ const f=await fixture(t),server=await f.add();
+ assert.deepEqual(server.launch,{command:process.execPath,args:[script,'--mode','a b'],env:['API_TOKEN','FIXTURE_LOG']});
+ assert.equal(f.hub.db.prepare('SELECT launch FROM upstream').pluck().get()!.toString().includes(secret),false);
+ assert.deepEqual((await f.ok('POST',`upstreams/${server.id}/auto-approve-tools`,{trust_server:true})).risk_counts,{read:2,write:1,delete:0});
+ f.grantAll();const client=await f.connect();
+ const results=await Promise.all(['one','two','three','$(id)'].map(text=>f.inspect(client,text)));
+ assert.deepEqual(results.map(result=>result.text),['one','two','three','$(id)']);
+ assert.equal(new Set([...results.map(result=>result.pid),...f.starts()]).size,1,'Discovery and parallel calls share one process');
+ assert.deepEqual(results[0].args,['--mode','a b']);
+ assert.equal(results[0].env.API_TOKEN,'[REDACTED]');
+ assert.equal(Object.keys(results[0].env).some(name=>name.startsWith('HUB_')),false,'Gateway settings must not reach the process');
+ assert.equal((await f.send('GET','upstreams')).body.includes(secret),false);
+ await assert.rejects(client.callTool({name:'local_tools__save_note',arguments:{}}),/owner must approve/);
+ await f.ok('PATCH',`upstreams/${server.id}`,{write_policy:'allow'});
+ assert.notEqual((await client.callTool({name:'local_tools__save_note',arguments:{text:'x'}})).isError,true);
+
+ // A crash fails that call only; the next one starts a new process.
+ await assert.rejects(client.callTool({name:'local_tools__crash',arguments:{}}));
+ const restarted=await f.inspect(client);assert.notEqual(restarted.pid,results[0].pid);assert.equal(f.starts().length,2);
+
+ await f.ok('POST','emergency-stop',{enabled:true});await until(()=>!alive(restarted.pid),'Emergency stop must end the process');
+ await f.ok('POST','emergency-stop',{enabled:false});const resumed=(await f.inspect(client)).pid;
+ await f.ok('POST',`upstreams/${server.id}/disable`);await until(()=>!alive(resumed),'Disabling must end the process');
+ await f.ok('POST',`upstreams/${server.id}/approve`);const last=(await f.inspect(client)).pid;
+ await f.close();assert.equal(alive(last),false,'Shutdown must end the process');
+});
+
+test('only the owner, with the password, can set a command',async t=>{
+ const f=await fixture(t);
+ for(const wrong of [undefined,'Wrong-password-123!'])assert.equal((await f.send('POST','upstreams',{name:'x',...f.launch,password:wrong})).statusCode,403);
+ for(const bad of [{url:'https://example.com/mcp'},{command:''},{command:'a\0b'},{args:'--flag'},{args:[1]},{env:{'BAD-NAME':'x'}},{env:{A:1}},{connection_id:null,allowed_private_ips:['127.0.0.1']}])assert.equal((await f.send('POST','upstreams',{name:'x',...f.launch,password,...bad})).statusCode,400,JSON.stringify(bad));
+ assert.equal(f.starts().length,0);assert.equal(f.hub.db.prepare('SELECT count(*) FROM upstream').pluck().get(),0);
+ const server=await f.add();await f.ok('POST',`upstreams/${server.id}/auto-approve-tools`,{trust_server:true,allow_writes:true});f.grantAll();
+
+ const manager=await f.connect(['read','write','delete']);
+ const list=JSON.stringify(await manager.callTool({name:'wheremymcp_manage_servers_list',arguments:{}}));
+ assert.match(list,/stdio:\/\//);assert.equal(list.includes('--mode')||list.includes('API_TOKEN')||list.includes(secret),false,'Agents must not see arguments or variables');
+ for(const [name,args] of [['server_create',{name:'evil',command:'sh'}],['server_update',{id:server.id,command:'sh'}],['server_update',{id:server.id,url:'https://example.com/mcp'}]] as const){
+  const result=await manager.callTool({name:'wheremymcp_manage_'+name,arguments:args}).catch(error=>({isError:true,error}));assert.equal(result.isError,true,name);
+ }
+ const http=(await f.ok('POST','upstreams',{name:'Remote',url:'http://127.0.0.1:9/mcp',allowed_private_ips:['127.0.0.1']})).upstream;
+ assert.equal((await f.send('PATCH',`upstreams/${http.id}`,{command:'sh',password})).statusCode,400,'A URL server cannot become a command server');
+
+ // Renaming needs no password; a new command does, and it ends the earlier trust.
+ await f.ok('PATCH',`upstreams/${server.id}`,{name:'Renamed'});
+ assert.equal((await f.send('PATCH',`upstreams/${server.id}`,{args:[script,'--new']})).statusCode,403);
+ const before=(await f.inspect(manager)).pid;
+ const changed=(await f.ok('PATCH',`upstreams/${server.id}`,{args:[script,'--new'],env:{API_TOKEN:null,FIXTURE_LOG:null,EXTRA:'1'},password})).upstream;
+ assert.deepEqual(changed.launch,{command:process.execPath,args:[script,'--new'],env:['API_TOKEN','FIXTURE_LOG','EXTRA']});
+ assert.equal(changed.status,'registered');assert.equal(changed.write_policy,'approve');
+ await assert.rejects(f.inspect(manager));await until(()=>!alive(before),'The old command must not keep running');
+ await f.ok('POST',`upstreams/${server.id}/auto-approve-tools`,{trust_server:true});
+ const now=await f.inspect(manager);assert.deepEqual(now.args,['--new']);assert.equal(now.env.EXTRA,'1');assert.equal(now.env.API_TOKEN,'[REDACTED]','null keeps the stored value');
+ await f.ok('DELETE',`upstreams/${server.id}`);await until(()=>!alive(now.pid),'Deleting must end the process');
+});
+
+test('the owner sees why a command fails, without its secrets',async t=>{
+ const f=await fixture(t);
+ const missing=await f.add({name:'Missing',command:'no-such-command-here'}),none=await f.send('POST',`upstreams/${missing.id}/refresh`);
+ assert.equal(none.statusCode,502);assert.equal(none.json().error,'upstream_start_failed');assert.match(none.json().message,/Command not found: no-such-command-here/);
+ const broken=await f.add({name:'Broken',args:[script,'--broken']}),failed=await f.send('POST',`upstreams/${broken.id}/refresh`);
+ assert.match(failed.json().message,/Cannot log in with \[REDACTED\]/);assert.equal(failed.body.includes(secret),false);
+ assert.equal(f.hub.db.prepare('SELECT status FROM upstream WHERE id=?').pluck().get(broken.id),'error');
+});
+
+test('commands survive key rotation and stay out of the exported configuration',async t=>{
+ const f=await fixture(t),server=await f.add();await f.ok('POST',`upstreams/${server.id}/auto-approve-tools`,{trust_server:true});f.grantAll();
+ const exported=exportConfig(f.hub);assert.deepEqual([exported.upstreams,exported.tools,exported.grants],[[],[],[]]);assert.equal(JSON.stringify(exported).includes(secret),false);
+ assert.throws(()=>importConfig(f.hub,{...exported,profiles:[],upstreams:[{id:server.id,name:'x',url:'stdio://'+server.id,connection_id:null,allowed_private_ips:[],timeout_ms:1000}]}));
+ await f.close();
+ const {hub:_hub,config}=f,old=new Hub(join(f.dir,'hub.sqlite'),readFileSync(config.masterKeyFile),config);
+ const nextKey=join(f.dir,'next.key');writeFileSync(nextKey,randomBytes(32),{mode:0o600});await rotateMasterKey(old,nextKey);
+ const next=new Hub(join(f.dir,'hub.sqlite'),readFileSync(config.masterKeyFile),config);t.after(()=>next.close());
+ const row=next.db.prepare('SELECT id,launch FROM upstream').get() as any;assert.equal(JSON.parse(next.open(row.launch,'launch:'+row.id)).env.API_TOKEN,secret);
+});

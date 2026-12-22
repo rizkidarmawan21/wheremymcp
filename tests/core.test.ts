@@ -52,7 +52,7 @@ test('v3 upgrade preserves existing client credentials and never grants manageme
   hub=new Hub(path,key,config);const profile=hub.db.prepare('SELECT id FROM profile').pluck().get();
   hub.db.prepare('INSERT INTO client(id,name,kind,profile_id,token_hash,created_at) VALUES(?,?,?,?,?,?)').run('existing','Existing','codex',profile,hashToken('existing-token'),0);
   hub.db.prepare('INSERT INTO management_client(id,name,scopes,token_hash,expires_at,created_at) VALUES(?,?,?,?,?,?)').run('legacy','Legacy','["read"]',hashToken('legacy-token'),9999999999999,0);
-  hub.db.exec('ALTER TABLE client DROP COLUMN management_scopes; ALTER TABLE upstream DROP COLUMN write_policy; DELETE FROM schema_migration WHERE version>=4');
+  hub.db.exec('ALTER TABLE client DROP COLUMN management_scopes; ALTER TABLE upstream DROP COLUMN write_policy; ALTER TABLE upstream DROP COLUMN launch; DELETE FROM schema_migration WHERE version>=4');
   const before=hub.db.prepare('SELECT * FROM client').get() as any,legacy=hub.db.prepare('SELECT * FROM management_client').get();hub.close();hub=undefined;
   hub=new Hub(path,key,config);
   const {management_scopes,...after}=hub.db.prepare('SELECT * FROM client').get() as any;
@@ -71,7 +71,7 @@ test('v5 upgrade gives generated tool names a readable form and keeps ids, grant
   hub.db.prepare('INSERT INTO upstream(id,name,url,status,created_at) VALUES(?,?,?,?,?)').run('u','Notes','https://example.test/mcp','active',0);
   for(const [id,name,gateway] of [['t1','add_note',old+'b'.repeat(64)],['t2','add.note',old+'c'.repeat(64)],['t3','custom','custom_name']])hub.db.prepare('INSERT INTO tool(id,upstream_id,name,gateway_name,input_schema,fingerprint) VALUES(?,?,?,?,?,?)').run(id,'u',name,gateway,'{}','fp');
   hub.db.prepare('INSERT INTO profile_grant VALUES(?,?,NULL,?)').run(profile,'t1','write');hub.db.prepare('INSERT INTO approval VALUES(?,?,?,?,?,NULL)').run('a','c','t1','h',1);
-  hub.db.exec('ALTER TABLE upstream DROP COLUMN write_policy; DELETE FROM schema_migration WHERE version=5');hub.close();hub=undefined;
+  hub.db.exec('ALTER TABLE upstream DROP COLUMN write_policy; ALTER TABLE upstream DROP COLUMN launch; DELETE FROM schema_migration WHERE version>=5');hub.close();hub=undefined;
   hub=new Hub(path,key,config);const names=hub.db.prepare('SELECT gateway_name FROM tool ORDER BY id').pluck().all() as string[];
   assert.ok(names.includes('notes__add_note'));assert.ok(names.some(name=>/^notes__add_note_[a-f0-9]{6}$/.test(name)));assert.equal(names[2],'custom_name');
   assert.deepEqual(hub.db.prepare('SELECT status,write_policy FROM upstream').get(),{status:'active',write_policy:'approve'});
@@ -102,7 +102,7 @@ test('v1 upgrade snapshots existing data, preserves valid grants and indexes his
         DELETE FROM schema_migration WHERE version>=2;
         DROP TABLE management_client;
         ALTER TABLE client DROP COLUMN management_scopes;
-        ALTER TABLE upstream DROP COLUMN write_policy;
+        ALTER TABLE upstream DROP COLUMN write_policy; ALTER TABLE upstream DROP COLUMN launch;
       `);
       legacy.prepare('INSERT INTO profile_grant VALUES(?,?,?,?)').run(profile,'valid','account','read');
       legacy.prepare('INSERT INTO profile_grant VALUES(?,?,?,?)').run(profile,'orphan','missing-account','read');

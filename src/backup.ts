@@ -57,6 +57,7 @@ function validateDatabase(path:string) {
     if(version>=3)db.prepare('SELECT id,name,scopes,token_hash,status,expires_at,created_at,last_used FROM management_client LIMIT 0').all();
     if(version>=4)db.prepare('SELECT management_scopes FROM client LIMIT 0').all();
     if(version>=5)db.prepare('SELECT write_policy FROM upstream LIMIT 0').all();
+    if(version>=6)db.prepare('SELECT launch FROM upstream LIMIT 0').all();
     if((db.pragma('foreign_key_check') as unknown[]).length)throw new Error('Backup foreign-key integrity check failed');
     return db;
   }catch(e){db.close();throw e;}
@@ -115,6 +116,7 @@ export async function rotateMasterKey(hub:Hub,newKeyFile:string) {
     const next=new HubClass(newDb,newKey,hub.config);
     try { next.db.transaction(()=>{
       for(const row of hub.db.prepare('SELECT id,credential FROM connection WHERE credential IS NOT NULL').all() as {id:string;credential:string}[]) next.db.prepare('UPDATE connection SET credential=? WHERE id=?').run(next.seal(hub.open(row.credential,`connection:${row.id}`),`connection:${row.id}`),row.id);
+      for(const row of hub.db.prepare('SELECT id,launch FROM upstream WHERE launch IS NOT NULL').all() as {id:string;launch:string}[]) next.db.prepare('UPDATE upstream SET launch=? WHERE id=?').run(next.seal(hub.open(row.launch,`launch:${row.id}`),`launch:${row.id}`),row.id);
       const owner=hub.db.prepare('SELECT totp_secret FROM owner WHERE id=1').get() as {totp_secret:string}|undefined; if(owner?.totp_secret) next.db.prepare('UPDATE owner SET totp_secret=? WHERE id=1').run(next.seal(hub.open(owner.totp_secret,'owner:totp'),'owner:totp'));
       for(const row of hub.db.prepare('SELECT id,verifier FROM oauth_state WHERE verifier IS NOT NULL').all() as {id:string;verifier:string}[]) next.db.prepare('UPDATE oauth_state SET verifier=? WHERE id=?').run(next.seal(hub.open(row.verifier,`oauth:${row.id}`),`oauth:${row.id}`),row.id);
       for(const row of hub.db.prepare('SELECT id,csrf_token FROM session WHERE csrf_token IS NOT NULL').all() as {id:string;csrf_token:string}[]) next.db.prepare('UPDATE session SET csrf_token=? WHERE id=?').run(next.seal(hub.open(row.csrf_token,`csrf:${row.id}`),`csrf:${row.id}`),row.id);
@@ -143,13 +145,15 @@ const portableConfigSchema=z.object({
   skills:z.array(z.object({id:idSchema,name:z.string().min(1).max(100),source:z.string().min(1).max(500),digest:z.string().regex(/^[a-f0-9]{64}$/),files:z.record(z.string(),z.string())}).strict()).max(100),
 }).strict();
 function configError(message:string,statusCode=400):never{throw Object.assign(new Error(message),{statusCode});}
+// Servers started by a command stay out: their commands can hold secrets, and an import must never add a command.
+const portable='upstream_id IN (SELECT id FROM upstream WHERE launch IS NULL)';
 export function exportConfig(hub:Hub) {
   return {
     format:2 as const,exported_at:Date.now(),profiles:hub.db.prepare('SELECT id,name,slug,is_default FROM profile').all(),
     connections:(hub.db.prepare('SELECT id,provider,alias,identity,scopes,config FROM connection').all() as any[]).map(row=>({...row,scopes:JSON.parse(row.scopes),config:publicConnectionConfig.parse(JSON.parse(row.config))})),
-    upstreams:(hub.db.prepare('SELECT id,name,url,connection_id,allowed_private_ips,timeout_ms FROM upstream').all() as any[]).map(row=>({...row,allowed_private_ips:JSON.parse(row.allowed_private_ips)})),
-    tools:(hub.db.prepare('SELECT id,upstream_id,name,gateway_name,description,input_schema,annotations,fingerprint,risk FROM tool').all() as any[]).map(row=>({...row,input_schema:JSON.parse(row.input_schema),annotations:JSON.parse(row.annotations)})),
-    grants:hub.db.prepare('SELECT profile_id,tool_id,connection_id,action_class FROM profile_grant').all(),
+    upstreams:(hub.db.prepare('SELECT id,name,url,connection_id,allowed_private_ips,timeout_ms FROM upstream WHERE launch IS NULL').all() as any[]).map(row=>({...row,allowed_private_ips:JSON.parse(row.allowed_private_ips)})),
+    tools:(hub.db.prepare(`SELECT id,upstream_id,name,gateway_name,description,input_schema,annotations,fingerprint,risk FROM tool WHERE ${portable}`).all() as any[]).map(row=>({...row,input_schema:JSON.parse(row.input_schema),annotations:JSON.parse(row.annotations)})),
+    grants:hub.db.prepare(`SELECT profile_id,tool_id,connection_id,action_class FROM profile_grant WHERE tool_id IN (SELECT id FROM tool WHERE ${portable})`).all(),
     skills:listSkills(hub).map(({id,name,source,digest,files})=>({id,name,source,digest,files})),
   };
 }

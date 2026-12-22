@@ -8,11 +8,12 @@ import safeRegex from 'safe-regex2';
 import {z} from 'zod';
 import type {Hub} from '../core.js';
 import {safeFetch,validateTarget} from './network.js';
-import {listManagementTools,callManagementTool,isManagementTool,isDelegated} from '../management.js';
+import {listManagementTools,callManagementTool,isManagementTool,isDelegated,verifyOwnerStepUp} from '../management.js';
+import {isStdio,launchSchema,launchSecrets,ProcessPool,StartError,startTimeout,type Launch} from './stdio.js';
 import {gatewayToolName} from '../names.js';
 export {safeFetch,validateTarget} from './network.js';
 
-type Upstream={id:string;name:string;url:string;connection_id:string|null;status:string;allowed_private_ips:string;timeout_ms:number;created_at:number;write_policy:'approve'|'allow'};
+type Upstream={id:string;name:string;url:string;connection_id:string|null;status:string;allowed_private_ips:string;timeout_ms:number;created_at:number;write_policy:'approve'|'allow';launch?:string|null};
 type ToolRow={id:string;upstream_id:string;name:string;gateway_name:string;description:string;input_schema:string;annotations:string;fingerprint:string;approved_fingerprint:string|null;risk:string;enabled:number;previous_metadata:string|null};
 type NativeHub=Hub & {nativeTools?:(connectionId:string)=>Promise<Tool[]>;nativeCall?:(connectionId:string,name:string,args:Record<string,unknown>,signal?:AbortSignal)=>Promise<CallToolResult>};
 function cancellable<T>(promise:Promise<T>,signal:AbortSignal):Promise<T>{signal.throwIfAborted();return new Promise((resolve,reject)=>{const abort=()=>reject(new Error('upstream_cancelled'));signal.addEventListener('abort',abort,{once:true});promise.then(resolve,reject).finally(()=>signal.removeEventListener('abort',abort));});}
@@ -37,7 +38,7 @@ const callMessages={
  invalid_arguments:'The arguments do not match the tool schema.',
  server_busy:'Too many calls are running on this MCP server. Retry shortly.',
  server_unavailable:'The MCP server is temporarily unavailable. Retry later.',
- server_auth_required:'The account for this MCP server is missing, expired or rejected. The owner must update it under Connections.',
+ server_auth_required:'The account for this MCP server is missing, expired or rejected. The owner must update it under Accounts.',
  timeout:'The MCP server did not answer in time.',
  response_too_large:'The MCP server returned more data than the gateway allows. Narrow the request.',
  outcome_unknown:'The call was sent but its result is unknown. It may have taken effect: check the current state before retrying.',
@@ -74,6 +75,24 @@ function toolDefinition(tool:ToolRow):Tool{return {name:tool.gateway_name,descri
 export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:preHandlerHookHandler):Promise<void>{
  const locks=new Set<string>();let active=0;
  const calls=new Map<string,number>();let totalCalls=0;
+ const launchOf=(u:Upstream):Launch=>launchSchema.parse(JSON.parse(hub.open(u.launch!,'launch:'+u.id)));
+ const pool=new ProcessPool((id,sealed)=>{const row=hub.db.prepare('SELECT status,launch FROM upstream WHERE id=?').get(id) as Pick<Upstream,'status'|'launch'>|undefined;return !stopped()&&!!row&&row.status!=='disabled'&&row.launch===sealed;});
+ app.addHook('onClose',()=>pool.shutdown());
+ // Never returns values of environment variables; a management client sees no arguments either, since they can hold secrets.
+ const publicUpstream=(u:Upstream,req:FastifyRequest)=>{
+  const {launch:sealed,...row}=u,allowed_private_ips=JSON.parse(u.allowed_private_ips) as string[];if(!sealed)return {...row,allowed_private_ips};
+  const launch=launchOf(u);return {...row,allowed_private_ips,launch:isDelegated(req)?{command:launch.command}:{command:launch.command,args:launch.args,env:Object.keys(launch.env)}};
+ };
+ const sameBinding=(a:Upstream,b:Upstream)=>a.url===b.url&&a.connection_id===b.connection_id&&a.allowed_private_ips===b.allowed_private_ips&&(a.launch??null)===(b.launch??null);
+ // A command runs with the rights of the gateway, so only the owner may set one, and only with the password again.
+ async function ownerLaunch(req:FastifyRequest,b:Record<string,unknown>,old?:Launch):Promise<Launch>{
+  if(isDelegated(req))fail('owner_required_for_command',403);
+  await verifyOwnerStepUp(hub,req,{password:typeof b.password==='string'?b.password:undefined,totp:typeof b.totp==='string'?b.totp:undefined});
+  let env=b.env??old?.env??{};
+  // On an edit, null keeps the stored value of a variable.
+  if(old&&env&&typeof env==='object'&&!Array.isArray(env))env=Object.fromEntries(Object.entries(env).map(([name,value])=>[name,value===null&&Object.hasOwn(old.env,name)?old.env[name]:value]));
+  const launch=launchSchema.safeParse({command:b.command??old?.command,args:b.args??old?.args??[],env});if(!launch.success)fail('invalid_command');return launch.data;
+ }
  const breakers=new Map<string,{failures:number;openUntil:number;trial:boolean}>();
  const audit=(action:string,resource:string,outcome='success',detail?:string,principal='owner',latency_ms?:number)=>hub.audit({action,resource,outcome,detail,principal,latency_ms});
  const stopped=()=>['true','1'].includes(hub.setting('emergency_stop')??'false');
@@ -89,7 +108,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
  };
  const serverFailed=(id:string)=>{
   const breaker=breakers.get(id)??{failures:0,openUntil:0,trial:false};breaker.failures++;breakers.set(id,breaker);
-  if(breaker.failures>=breakerFailures){breaker.openUntil=Date.now()+breakerPause;audit('upstream.circuit_open',id,'paused','repeated_failure');}
+  if(breaker.failures>=breakerFailures){breaker.openUntil=Date.now()+breakerPause;pool.close(id);audit('upstream.circuit_open',id,'paused','repeated_failure');}
  };
  function authorization(client:ClientRow,tool:ToolRow):Upstream {
   if(stopped())fail('gateway_stopped',403);
@@ -114,13 +133,14 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   const origin=new URL(u.url).origin;if(config.allowed_origin&&config.allowed_origin!==origin)fail('credential_origin_mismatch',403);
   return {headers,secret,allowedOrigin:origin};
  }
- async function connected<T>(u:Upstream,signal:AbortSignal,work:(client:Client,secret:string)=>Promise<T>):Promise<T>{
+ async function connected<T>(u:Upstream,signal:AbortSignal,work:(client:Client,secrets:string[])=>Promise<T>):Promise<T>{
+  if(isStdio(u.url)){const launch=launchOf(u);return pool.use(u.id,u.launch!,launch,signal,client=>work(client,launchSecrets(launch)));}
   const auth=await credentials(u);const client=new Client({name:'wheremymcp',version:'0.1.0'},{inputRequired:{autoFulfill:false},versionNegotiation:{mode:'auto',probe:{timeoutMs:Math.min(u.timeout_ms,3000),maxRetries:0}},listMaxPages:8});
   const transport=new StreamableHTTPClientTransport(new URL(u.url),{requestInit:{headers:auth.headers,redirect:'manual'},onInsufficientScope:'throw',reconnectionOptions:{maxRetries:0,maxReconnectionDelay:1000,initialReconnectionDelay:1000,reconnectionDelayGrowFactor:1},fetch:(input,init)=>safeFetch(input, {...init,signal:AbortSignal.any([signal,...(init?.signal?[init.signal]:[])])},{allowedPrivateIps:JSON.parse(u.allowed_private_ips),timeoutMs:u.timeout_ms,maxResponseBytes:1_048_576,allowedOrigin:auth.allowedOrigin})});
-  try{try{await client.connect(transport,{signal,timeout:u.timeout_ms});}catch(error){const status=(error as {status?:number;statusCode?:number}).status??(error as {statusCode?:number}).statusCode;if(status===401||status===403)fail('upstream_auth_required',403);throw Object.assign(new Error('upstream_connect_failure'),{upstream_id:u.id});}return await work(client,auth.secret);}finally{await client.close().catch(()=>{});}
+  try{try{await client.connect(transport,{signal,timeout:u.timeout_ms});}catch(error){const status=(error as {status?:number;statusCode?:number}).status??(error as {statusCode?:number}).statusCode;if(status===401||status===403)fail('upstream_auth_required',403);throw Object.assign(new Error('upstream_connect_failure'),{upstream_id:u.id});}return await work(client,[auth.secret]);}finally{await client.close().catch(()=>{});}
  }
- async function refresh(u:Upstream):Promise<{tools_count:number;names:string[]}>{
-  const release=lock(u);const signal=AbortSignal.timeout(u.timeout_ms);try{
+ async function refresh(u:Upstream,req:FastifyRequest):Promise<{tools_count:number;names:string[]}>{
+  const release=lock(u);const signal=AbortSignal.timeout(isStdio(u.url)?startTimeout+u.timeout_ms:u.timeout_ms);try{
    const native=(hub as NativeHub);
    const {tools,version}=u.url.startsWith('native://')?{tools:await cancellable(native.nativeTools!(u.connection_id!),signal),version:{name:'unifymcp-native',version:'1'}}:await connected(u,signal,async client=>{
     const tools:Tool[]=[];let cursor:string|undefined;const cursors=new Set<string>();
@@ -141,7 +161,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
     return {tool,metadata,fingerprint:argumentHash({...tool,server:version})};
    });
    const current=getUpstream(u.id);
-   if(current.url!==u.url||current.connection_id!==u.connection_id||current.allowed_private_ips!==u.allowed_private_ips)fail('upstream_changed_during_discovery',409);
+   if(!sameBinding(current,u))fail('upstream_changed_during_discovery',409);
    hub.db.transaction(()=>{
     const existing=hub.db.prepare('SELECT * FROM tool WHERE upstream_id=?').all(u.id) as ToolRow[];
     for(const {tool,metadata,fingerprint}of validated){
@@ -155,30 +175,37 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   }catch(error){const status=(error as {statusCode?:number}).statusCode;
    // An outage or rejected account must not take a working server out of service; bad metadata still does.
    const outage=status===undefined||status===401||status===403;
-   hub.db.prepare("UPDATE upstream SET status='error' WHERE id=? AND status!='disabled' AND NOT(? AND status='active')").run(u.id,outage?1:0);if(status===401||status===403){audit('upstream.refresh',u.id,'failure','authentication_required');fail('upstream_auth_required',403);}audit('upstream.refresh',u.id,'failure','discovery_failed');fail('upstream_discovery_failed',502);}finally{release();}
+   hub.db.prepare("UPDATE upstream SET status='error' WHERE id=? AND status!='disabled' AND NOT(? AND status='active')").run(u.id,outage?1:0);if(status===401||status===403){audit('upstream.refresh',u.id,'failure','authentication_required');fail('upstream_auth_required',403);}audit('upstream.refresh',u.id,'failure','discovery_failed');if(error instanceof StartError)throw Object.assign(new Error(error.message),{statusCode:502,detail:isDelegated(req)?undefined:error.detail});fail('upstream_discovery_failed',502);}finally{release();}
  }
- app.get('/api/v1/upstreams',{preHandler:requireOwner},async()=>({upstreams:(hub.db.prepare('SELECT * FROM upstream ORDER BY created_at,id').all() as Upstream[]).map(u=>({...u,allowed_private_ips:JSON.parse(u.allowed_private_ips)}))}));
+ app.get('/api/v1/upstreams',{preHandler:requireOwner},async req=>({upstreams:(hub.db.prepare('SELECT * FROM upstream ORDER BY created_at,id').all() as Upstream[]).map(u=>publicUpstream(u,req))}));
  app.post('/api/v1/upstreams',{preHandler:requireOwner},async req=>{
-  const b=body(req);if(typeof b.name!=='string'||!b.name.trim()||b.name.length>120||typeof b.url!=='string')fail('invalid_upstream');
-  if(b.transport&&b.transport!=='streamable_http')fail('unsupported_transport');
+  const b=body(req);if(typeof b.name!=='string'||!b.name.trim()||b.name.length>120||(typeof b.url!=='string')===(b.command===undefined))fail('invalid_upstream');
+  if(b.transport&&b.transport!==(b.command===undefined?'streamable_http':'stdio'))fail('unsupported_transport');
   if(Number((hub.db.prepare('SELECT COUNT(*) AS n FROM upstream').get() as {n:number}).n)>=128)fail('upstream_limit',429);
-  const allowed=b.allowed_private_ips??[];if(!Array.isArray(allowed)||allowed.some(ip=>typeof ip!=='string'))fail('invalid_private_exception');
-  try{await validateTarget(b.url,allowed);}catch{fail('invalid_or_blocked_target');}
-  if(b.connection_id!=null&&(typeof b.connection_id!=='string'||!hub.db.prepare("SELECT id FROM connection WHERE id=? AND status IN ('active','connected')").get(b.connection_id)))fail('invalid_connection');
   const timeout=Number(b.timeout_ms??15_000);if(!Number.isInteger(timeout)||timeout<100||timeout>60_000)fail('invalid_timeout');
-  const id=randomUUID();hub.db.prepare('INSERT INTO upstream(id,name,url,connection_id,status,allowed_private_ips,timeout_ms,created_at) VALUES(?,?,?,?,?,?,?,?)').run(id,b.name.trim(),b.url,b.connection_id??null,'pending_review',JSON.stringify(allowed),timeout,Date.now());audit('upstream.create',id);if(allowed.length)audit('upstream.private_exception',id,'success','exact_ip_allowlist');return {upstream:{...getUpstream(id),allowed_private_ips:allowed}};
+  const id=randomUUID();
+  if(b.command!==undefined){
+   if(b.connection_id!=null||b.allowed_private_ips!==undefined)fail('invalid_upstream');
+   const launch=await ownerLaunch(req,b);
+   hub.db.prepare('INSERT INTO upstream(id,name,url,status,timeout_ms,created_at,launch) VALUES(?,?,?,?,?,?,?)').run(id,b.name.trim(),'stdio://'+id,'pending_review',timeout,Date.now(),hub.seal(JSON.stringify(launch),'launch:'+id));
+   audit('upstream.create',id);audit('upstream.command',id);return {upstream:publicUpstream(getUpstream(id),req)};
+  }
+  const allowed=b.allowed_private_ips??[];if(!Array.isArray(allowed)||allowed.some(ip=>typeof ip!=='string'))fail('invalid_private_exception');
+  try{await validateTarget(b.url as string,allowed);}catch{fail('invalid_or_blocked_target');}
+  if(b.connection_id!=null&&(typeof b.connection_id!=='string'||!hub.db.prepare("SELECT id FROM connection WHERE id=? AND status IN ('active','connected')").get(b.connection_id)))fail('invalid_connection');
+  hub.db.prepare('INSERT INTO upstream(id,name,url,connection_id,status,allowed_private_ips,timeout_ms,created_at) VALUES(?,?,?,?,?,?,?,?)').run(id,b.name.trim(),b.url,b.connection_id??null,'pending_review',JSON.stringify(allowed),timeout,Date.now());audit('upstream.create',id);if(allowed.length)audit('upstream.private_exception',id,'success','exact_ip_allowlist');return {upstream:publicUpstream(getUpstream(id),req)};
  });
- app.post('/api/v1/upstreams/:id/refresh',{preHandler:requireOwner},async req=>({tools_count:(await refresh(getUpstream(identifier(req)))).tools_count}));
+ app.post('/api/v1/upstreams/:id/refresh',{preHandler:requireOwner},async req=>({tools_count:(await refresh(getUpstream(identifier(req)),req)).tools_count}));
  app.post('/api/v1/upstreams/:id/auto-approve-tools',{preHandler:requireOwner},async req=>{
   const {trust_server,allow_writes}=body(req);if(trust_server!==true)fail('explicit_server_trust_required');
   if(allow_writes!==undefined&&typeof allow_writes!=='boolean')fail('invalid_write_policy');
   if(allow_writes&&isDelegated(req))fail('owner_required_for_write_policy',403);
-  const original=getUpstream(identifier(req)),discovery=await refresh(original);
+  const original=getUpstream(identifier(req)),discovery=await refresh(original,req);
   if(!discovery.names.length)fail('no_current_tools_discovered',409);
   const names=new Set(discovery.names),riskCounts={read:0,write:0,delete:0};let approved=0;
   hub.db.transaction(()=>{
    const current=getUpstream(original.id);
-   if(current.url!==original.url||current.connection_id!==original.connection_id||current.allowed_private_ips!==original.allowed_private_ips||(current.status!==original.status&&!(original.status==='error'&&current.status==='pending_review')))fail('upstream_changed_during_review',409);
+   if(!sameBinding(current,original)||(current.status!==original.status&&!(original.status==='error'&&current.status==='pending_review')))fail('upstream_changed_during_review',409);
    const tools=hub.db.prepare('SELECT * FROM tool WHERE upstream_id=?').all(original.id) as ToolRow[];
    for(const tool of tools){
     if(!names.has(tool.name))continue;
@@ -190,8 +217,8 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
    hub.db.prepare("UPDATE upstream SET status='active' WHERE id=?").run(original.id);audit('upstream.tools.auto_approve',original.id,'success','explicit_server_trust');
   })();return {approved,risk_counts:riskCounts};
  });
- app.post('/api/v1/upstreams/:id/approve',{preHandler:requireOwner},async req=>{const u=getUpstream(identifier(req));if(hub.setting('import_requires_refresh:'+u.id)==='true')fail('live_refresh_required',403);if(u.status==='error')fail('refresh_required');hub.db.prepare("UPDATE upstream SET status='active' WHERE id=?").run(u.id);audit('upstream.approve',u.id);return {upstream:getUpstream(u.id)};});
- app.post('/api/v1/upstreams/:id/disable',{preHandler:requireOwner},async req=>{const u=getUpstream(identifier(req));hub.db.prepare("UPDATE upstream SET status='disabled' WHERE id=?").run(u.id);audit('upstream.disable',u.id);return {upstream:getUpstream(u.id)};});
+ app.post('/api/v1/upstreams/:id/approve',{preHandler:requireOwner},async req=>{const u=getUpstream(identifier(req));if(hub.setting('import_requires_refresh:'+u.id)==='true')fail('live_refresh_required',403);if(u.status==='error')fail('refresh_required');hub.db.prepare("UPDATE upstream SET status='active' WHERE id=?").run(u.id);audit('upstream.approve',u.id);return {upstream:publicUpstream(getUpstream(u.id),req)};});
+ app.post('/api/v1/upstreams/:id/disable',{preHandler:requireOwner},async req=>{const u=getUpstream(identifier(req));hub.db.prepare("UPDATE upstream SET status='disabled' WHERE id=?").run(u.id);audit('upstream.disable',u.id);return {upstream:publicUpstream(getUpstream(u.id),req)};});
  app.patch('/api/v1/upstreams/:id',{preHandler:requireOwner},async req=>{
   const u=getUpstream(identifier(req));const b=body(req);
   const name=typeof b.name==='string'&&b.name.trim()?(b.name.trim() as string).slice(0,120):u.name;
@@ -204,17 +231,22 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   const timeout=Number(b.timeout_ms??u.timeout_ms);if(!Number.isInteger(timeout)||timeout<100||timeout>60_000)fail('invalid_timeout');
   const urlChanged=url!==u.url,allowedChanged=JSON.stringify(allowed)!==JSON.stringify(JSON.parse(u.allowed_private_ips||'[]'));
   if(u.url.startsWith('native://')?(urlChanged||allowedChanged||connectionChanged):false)fail('native_server_binding_is_fixed');
+  if(isStdio(u.url)&&(urlChanged||allowedChanged||connectionChanged))fail('command_server_has_no_url');
   if(urlChanged||allowedChanged)try{await validateTarget(url,allowed as string[]);}catch{fail('invalid_or_blocked_target');}
   if(b.write_policy!==undefined&&b.write_policy!=='approve'&&b.write_policy!=='allow')fail('invalid_write_policy');
   if(b.write_policy==='allow'&&isDelegated(req))fail('owner_required_for_write_policy',403);
-  // Trust covers one endpoint and account; a new one starts with approvals again.
-  const policy=b.write_policy??(urlChanged||connectionChanged?'approve':u.write_policy);
-  const status=urlChanged||allowedChanged||connectionChanged?'registered':getUpstream(u.id).status;
+  const launchChanged=b.command!==undefined||b.args!==undefined||b.env!==undefined;if(launchChanged&&!isStdio(u.url))fail('http_server_has_no_command');
+  const launch=launchChanged?hub.seal(JSON.stringify(await ownerLaunch(req,b,launchOf(u))),'launch:'+u.id):u.launch;
+  const rebound=urlChanged||connectionChanged||launchChanged;
+  // Trust covers one endpoint and account, or one command; a new one starts with approvals again.
+  const policy=b.write_policy??(rebound?'approve':u.write_policy);
+  const status=rebound||allowedChanged?'registered':getUpstream(u.id).status;
   hub.db.prepare('UPDATE upstream SET name=?,url=?,connection_id=?,status=?,allowed_private_ips=?,timeout_ms=?,write_policy=? WHERE id=?').run(name,url,connectionId??null,status,JSON.stringify(allowed),timeout,policy,u.id);
-  if(urlChanged||allowedChanged)hub.setSetting('import_requires_refresh:'+u.id,'true');
-  if(urlChanged||connectionChanged)breakers.delete(u.id);
+  if(launchChanged){hub.db.prepare('UPDATE upstream SET launch=? WHERE id=?').run(launch,u.id);audit('upstream.command',u.id);}
+  if(urlChanged||allowedChanged||launchChanged)hub.setSetting('import_requires_refresh:'+u.id,'true');
+  if(rebound)breakers.delete(u.id);
   audit('upstream.update',u.id);if(policy!==u.write_policy)audit('upstream.write_policy',u.id,'success',policy);if(allowedChanged&&(allowed as string[]).length)audit('upstream.private_exception',u.id,'success','exact_ip_allowlist');
-  return {upstream:{...getUpstream(u.id),allowed_private_ips:allowed}};
+  return {upstream:publicUpstream(getUpstream(u.id),req)};
  });
  app.delete('/api/v1/upstreams/:id',{preHandler:requireOwner},async req=>{
   const u=getUpstream(identifier(req));
@@ -247,9 +279,11 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
    if(!validate(args)){const detail=(validate.errors??[]).slice(0,3).map(error=>`${error.instancePath||'/'} ${error.message}`).join('; ').slice(0,300);throw new CallError('invalid_arguments',`${callMessages.invalid_arguments} ${detail}`.trim());}
    if(needsApproval(row.risk,server)&&typeof approval!=='string')throw new CallError('approval_required');
    release=beginCall(server);u=server;
+   timer=setInterval(()=>{try{authorization(c,row);}catch(error){denied=error;revoked.abort();}},50);timer.unref();
+   // Starting a process has its own time limit, so that a cold start does not use up the time of the call.
+   if(isStdio(server.url)){contacted=true;await connected(server,AbortSignal.any([cancel,revoked.signal]),async()=>{});}
    const deadlineTimer=setTimeout(()=>deadline.abort(),server.timeout_ms);
    const signal=AbortSignal.any([cancel,revoked.signal,deadline.signal]);
-   timer=setInterval(()=>{try{authorization(c,row);}catch(error){denied=error;revoked.abort();}},50);timer.unref();
    const execute=async(call:()=>Promise<CallToolResult>,known:string[]):Promise<CallToolResult>=>{
     secrets.push(...known);const fresh=authorization(hub.requireClient(req),row);signal.throwIfAborted();
     if(needsApproval(row.risk,fresh)){
@@ -263,7 +297,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
    try{
     const native=hub as NativeHub;let result:CallToolResult;
     if(server.url.startsWith('native://')){const resolver=(hub as Hub & {resolveConnectionCredential?:(id:string)=>Promise<Record<string,unknown>>}).resolveConnectionCredential;const connection=hub.db.prepare('SELECT credential FROM connection WHERE id=?').get(server.connection_id) as {credential:string};const data=resolver?await cancellable(resolver.call(hub,server.connection_id!),signal):JSON.parse(hub.open(connection.credential,'connection:'+server.connection_id));const known=[data.secret,data.access_token,data.refresh_token].filter((value):value is string=>typeof value==='string');result=await execute(()=>native.nativeCall!(server.connection_id!,row.name,args,signal),known);}
-    else{contacted=true;result=await connected(server,signal,(client,secret)=>execute(()=>client.callTool({name:row.name,arguments:args},{signal,timeout:server.timeout_ms,maxTotalTimeout:server.timeout_ms,toolDefinition:{...toolDefinition(row),name:row.name}}),[secret]));}
+    else{contacted=true;result=await connected(server,signal,(client,known)=>execute(()=>client.callTool({name:row.name,arguments:args},{signal,timeout:server.timeout_ms,maxTotalTimeout:server.timeout_ms,toolDefinition:{...toolDefinition(row),name:row.name}}),known));}
     breakers.delete(server.id);audit('tool.call',resource,'success',undefined,principal,Date.now()-start);return result;
    }finally{clearTimeout(deadlineTimer);}
   }catch(error){
