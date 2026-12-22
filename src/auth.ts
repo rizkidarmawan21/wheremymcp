@@ -159,7 +159,7 @@ export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:Owne
   app.post('/auth/mfa/setup',{preHandler:requireOwner,config:limited},async(request)=>{
     // Enrollment changes the second factor, so the owner password is required; a session alone is not enough.
     const body=z.object({password:z.string().max(1024)}).strict().parse(request.body);
-    if(!(await hub.verifyStepUp(body.password)))throw httpError(401,'Step-up authentication failed');
+    if(!(await hub.verifyStepUp(body.password)))throw httpError(403,'Step-up authentication failed');
     const owner=hub.db.prepare('SELECT mfa_enabled FROM owner WHERE id=1').get() as any;
     if(owner.mfa_enabled)throw httpError(409,'MFA is already enabled');
     const secret=new Secret({size:20});hub.db.prepare('UPDATE owner SET totp_secret=?,last_totp_step=NULL WHERE id=1').run(hub.seal(secret.base32,'owner:totp'));
@@ -169,7 +169,7 @@ export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:Owne
   });
   app.post('/auth/mfa/enable',{preHandler:requireOwner,config:limited},async(request,reply)=>{
     const body=z.object({password:z.string().max(1024),totp:z.string().regex(/^\d{6}$/)}).strict().parse(request.body);
-    if(!(await hub.verifyStepUp(body.password))||!hub.consumeTotp(body.totp))throw httpError(401,'Password or authenticator code is not valid');
+    if(!(await hub.verifyStepUp(body.password))||!hub.consumeTotp(body.totp))throw httpError(403,'Password or authenticator code is not valid');
     hub.db.prepare('UPDATE owner SET mfa_enabled=1 WHERE id=1').run();devices.clear();devices.remember(request,reply);
     // Disabling deletes the recovery codes, so enabling again issues a fresh set when none are left.
     const left=hub.db.prepare('SELECT COUNT(*) AS n FROM recovery_code').get() as {n:number};
@@ -179,7 +179,7 @@ export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:Owne
   app.post('/auth/mfa/disable',{preHandler:requireOwner,config:limited},async(request,reply)=>{
     if(hub.config.publicMode)throw httpError(403,'MFA cannot be disabled in public mode');
     const body=z.object({password:z.string().max(1024),totp:z.string().max(10)}).strict().parse(request.body);
-    if(!(await hub.verifyStepUp(body.password,body.totp)))throw httpError(401,'Step-up authentication failed');
+    if(!(await hub.verifyStepUp(body.password,body.totp)))throw httpError(403,'Step-up authentication failed');
     // Spent or replaced recovery codes must not survive a disable and re-enable cycle.
     hub.db.prepare('DELETE FROM recovery_code').run();
     hub.db.prepare('UPDATE owner SET mfa_enabled=0,totp_secret=NULL,last_totp_step=NULL WHERE id=1').run();
@@ -187,12 +187,12 @@ export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:Owne
   });
   app.post('/auth/password',{preHandler:requireOwner,config:limited},async(request,reply)=>{
     const body=z.object({password:z.string().max(1024),new_password:passwordSchema,totp:z.string().max(10).optional()}).strict().parse(request.body);
-    if(!(await hub.verifyStepUp(body.password,body.totp)))throw httpError(401,'Step-up authentication failed');
+    if(!(await hub.verifyStepUp(body.password,body.totp)))throw httpError(403,'Step-up authentication failed');
     hub.db.prepare('UPDATE owner SET password_hash=? WHERE id=1').run(await passwordHash(body.new_password));clearSessions(hub);devices.clear();devices.remember(request,reply);hub.audit({action:'auth.password.change',principal:'owner'});return {ok:true,reauthenticate:true};
   });
   app.post('/auth/recovery-codes',{preHandler:requireOwner,config:limited},async(request)=>{
     const body=z.object({password:z.string().max(1024),totp:z.string().max(10).optional()}).strict().parse(request.body);
-    if(!(await hub.verifyStepUp(body.password,body.totp)))throw httpError(401,'Step-up authentication failed');
+    if(!(await hub.verifyStepUp(body.password,body.totp)))throw httpError(403,'Step-up authentication failed');
     const codes=replaceRecoveryCodes(hub);
     hub.audit({action:'auth.recovery.rotate',principal:'owner'});return {recovery_codes:codes};
   });

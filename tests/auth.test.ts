@@ -130,13 +130,13 @@ test('two-step login enrollment needs the owner password and a valid code',async
     assert.equal(trustedCount(),1);
     const authed=(url:string,payload:any)=>post(url,payload,{cookie,'x-csrf-token':csrf});
     assert.notEqual((await authed('/auth/mfa/setup',{})).statusCode,200,'a session alone must not start enrollment');
-    assert.equal((await authed('/auth/mfa/setup',{password:'Wrong-horse.battery/staple-2026'})).statusCode,401);
+    assert.equal((await authed('/auth/mfa/setup',{password:'Wrong-horse.battery/staple-2026'})).statusCode,403,'a failed step-up keeps the session (403, not 401)');
     const setup=await authed('/auth/mfa/setup',{password});assert.equal(setup.statusCode,200);
     const totp=new TOTP({issuer:'WhereMyMCP',label:'Owner',algorithm:'SHA1',digits:6,period:30,secret:Secret.fromBase32(setup.json().secret)});
     const code=totp.generate();const wrongCode=code==='000000'?'111111':'000000';
     assert.notEqual((await authed('/auth/mfa/enable',{totp:code})).statusCode,200,'enabling without the password must fail');
-    assert.equal((await authed('/auth/mfa/enable',{password:'Wrong-horse.battery/staple-2026',totp:code})).statusCode,401);
-    assert.equal((await authed('/auth/mfa/enable',{password,totp:wrongCode})).statusCode,401,'a wrong code must not turn MFA on');
+    assert.equal((await authed('/auth/mfa/enable',{password:'Wrong-horse.battery/staple-2026',totp:code})).statusCode,403);
+    assert.equal((await authed('/auth/mfa/enable',{password,totp:wrongCode})).statusCode,403,'a wrong code must not turn MFA on');
     assert.equal(mfaEnabled(),0);
     assert.equal((await authed('/auth/mfa/enable',{password,totp:code})).statusCode,200);
     assert.equal(mfaEnabled(),1);
