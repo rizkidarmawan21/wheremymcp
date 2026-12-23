@@ -16,8 +16,9 @@ export function hashToken(value: string): string { return createHash('sha256').u
 export function httpError(statusCode: number, message: string): Error & {statusCode:number} { return Object.assign(new Error(message), { statusCode }); }
 export function equalSecret(a: string, b: string): boolean { return timingSafeEqual(Buffer.from(hashToken(a)), Buffer.from(hashToken(b))); }
 export const SCHEMA_VERSION = 7;
-// Newest rows kept per bucket: owner and system each, and one shared bucket for all other principals. Total stays bounded.
+// Newest rows kept per bucket: owner and system each, delegated management principals, and one shared bucket for all other principals.
 const auditRowsOwnerOrSystem = 10000;
+const auditRowsManagement = 10000;
 const auditRowsShared = 100000;
 
 const schema = `
@@ -252,8 +253,9 @@ export class Hub {
       this.db.prepare('DELETE FROM oauth_state WHERE expires_at<?').run(now);
       this.db.prepare('DELETE FROM approval WHERE expires_at<?').run(now);
       this.db.prepare('DELETE FROM audit_event WHERE ts<?').run(now-Number(this.setting('audit_retention_days')||this.config.auditRetentionDays)*86400_000);
-      // Owner and system keep their own caps, so no client flood can evict them. Every other principal shares one cap.
-      this.db.prepare(`DELETE FROM audit_event WHERE id IN (SELECT id FROM (SELECT id,bucket,row_number() OVER (PARTITION BY bucket ORDER BY ts DESC,id DESC) AS position FROM (SELECT id,ts,CASE WHEN principal IN ('owner','system') THEN principal ELSE '*' END AS bucket FROM audit_event)) WHERE position>CASE WHEN bucket='*' THEN @shared ELSE @owned END)`).run({shared:auditRowsShared,owned:auditRowsOwnerOrSystem});
+      // Owner and system keep their own caps, so no client flood can evict them. Management principals have one cap.
+      // Every other principal shares one cap. The '*' buckets cannot collide with a principal, which only holds [a-zA-Z0-9_.:@/-].
+      this.db.prepare(`DELETE FROM audit_event WHERE id IN (SELECT id FROM (SELECT id,bucket,row_number() OVER (PARTITION BY bucket ORDER BY ts DESC,id DESC) AS position FROM (SELECT id,ts,CASE WHEN principal IN ('owner','system') THEN principal WHEN substr(principal,1,11)='management:' THEN '*management' ELSE '*' END AS bucket FROM audit_event)) WHERE position>CASE WHEN bucket='*' THEN @shared WHEN bucket='*management' THEN @management ELSE @owned END)`).run({shared:auditRowsShared,management:auditRowsManagement,owned:auditRowsOwnerOrSystem});
     })();
   }
 

@@ -169,6 +169,8 @@ test('audit pruning caps owner and system separately and bounds all other princi
       for (let c = 0; c < 1000; c++) for (let i = 0; i < 110; i++) insert.run(`client-${c}-${i}`, now - c * 200 - i, `client-${c}`, 'tool.call', 'tool', 'deny', '');
       // Owner events beyond the owner cap are trimmed, the oldest first.
       for (let i = 0; i < 10_010; i++) insert.run(`owner-${i}`, now - 1000 - i, 'owner', 'auth.login', '', 'ok', '');
+      // A delegated manager floods its own bucket; the owner's and the clients' buckets are untouched by it.
+      for (let i = 0; i < 10_010; i++) insert.run(`manager-${i}`, now - 2000 - i, 'management:manager-1', 'tool.call', 'tool', 'deny', '');
     })();
     hub.prune();
     assert.equal(count("SELECT count(*) FROM audit_event WHERE principal LIKE 'client-%'"), 100_000);
@@ -176,6 +178,7 @@ test('audit pruning caps owner and system separately and bounds all other princi
     assert.equal(count("SELECT count(*) FROM audit_event WHERE id='owner-login'"), 0, 'the oldest owner row is trimmed by the owner cap');
     assert.equal(count("SELECT count(*) FROM audit_event WHERE id='system-event'"), 1, 'system events survive a client flood');
     assert.equal(count("SELECT count(*) FROM audit_event WHERE principal='client-0' AND id='client-0-0'"), 1, 'the newest client row survives');
-    assert.equal(count("SELECT count(*) FROM audit_event"), 110_001, 'total is owner cap + system + shared cap');
+    assert.equal(count("SELECT count(*) FROM audit_event WHERE principal='management:manager-1'"), 10_000, 'a management flood is capped at its own bucket');
+    assert.equal(count("SELECT count(*) FROM audit_event"), 120_001, 'total is owner + system + management + shared caps');
   } finally {hub?.close();rmSync(dir,{recursive:true,force:true});}
 });
