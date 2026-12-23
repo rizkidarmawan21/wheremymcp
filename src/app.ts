@@ -58,7 +58,8 @@ export async function createApp(hub:Hub){
     else if(status<500){message=(error as Error).message;}
     else if(status===503){message='Service temporarily unavailable';}
     if(discoveryCode)message=[discoveryMessages[discoveryCode],(error as {detail?:string}).detail].filter(Boolean).join(' ');
-    if(status>=500)hub.audit({action:'http.error',outcome:'error',detail:'internal_error'});
+    // Gateway errors, such as the 503 during an emergency stop, share the gateway bucket so they cannot evict owner or system events.
+    if(status>=500)hub.audit({action:'http.error',outcome:'error',detail:'internal_error',principal:request.url.startsWith('/mcp')?'gateway':'system'});
     reply.code(status).send({error:discoveryCode??(status===429?'rate_limited':status===400?'invalid_request':status===401?'unauthorized':status===403?'forbidden':'request_failed'),message,request_id:request.id});
   });
   app.get('/health/live',async()=>({status:'alive'}));

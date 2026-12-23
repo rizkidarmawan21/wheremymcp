@@ -391,3 +391,19 @@ test('a flood of untrusted logins cannot hold both password slots and refuse the
     assert.equal(trusted.statusCode,200,'the owner browser still gets a slot while untrusted logins hold one');
   }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('a gateway 503 during an emergency stop is recorded in the gateway bucket, not as a system error',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'hub-emergency-'));const key=randomBytes(32);
+  const config=loadConfig({HUB_DATA_DIR:dir});writeFileSync(config.bootstrapTokenFile,'setup-test-token',{mode:0o600});writeFileSync(config.masterKeyFile,key,{mode:0o600});
+  const hub=new Hub(':memory:',key,config);const app=await createApp(hub);
+  try{
+    const profileId=hub.db.prepare('SELECT id FROM profile LIMIT 1').pluck().get() as string;
+    hub.db.prepare("INSERT INTO client(id,name,kind,profile_id,token_hash,status,created_at) VALUES('agent','agent','codex',?,?,'active',0)").run(profileId,hashToken('agent-token'));
+    hub.setSetting('emergency_stop','true');
+    const response=await app.inject({method:'POST',url:'/mcp',payload:{},headers:{host:'127.0.0.1:8080',authorization:'Bearer agent-token'}});
+    assert.equal(response.statusCode,503);
+    const rows=hub.db.prepare("SELECT principal FROM audit_event WHERE action='http.error'").all() as {principal:string}[];
+    assert.ok(rows.length>=1,'the 503 is audited');
+    assert.deepEqual([...new Set(rows.map(row=>row.principal))],['gateway']);
+  }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
+});
