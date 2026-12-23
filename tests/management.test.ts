@@ -288,3 +288,15 @@ test('a delegated server refresh whose manager is revoked during discovery write
  assert.equal(f.hub.db.prepare('SELECT COUNT(*) AS n FROM tool WHERE upstream_id=?').get(server.id)?.['n'],0);
  assert.equal(f.hub.db.prepare('SELECT status FROM upstream WHERE id=?').get(server.id)?.['status'],statusBefore,'a refused manager does not mark the server in error');
 });
+
+test('a delegated call that fails with a 5xx is audited as its manager, not as system',async t=>{
+ const f=await fixture(t);
+ const failing=createServer((_request,response)=>{response.writeHead(500,{'content-type':'text/plain'});response.end('upstream failed');});
+ await new Promise<void>(resolve=>failing.listen(0,'127.0.0.1',resolve));t.after(async()=>{failing.closeAllConnections();await new Promise<void>(resolve=>failing.close(()=>resolve()));});
+ const issued=await f.issue(['write']),manager=await f.connect(issued.token);
+ const server=(await f.owner('POST','/api/v1/upstreams',{name:'Failing MCP',url:`http://127.0.0.1:${(failing.address() as any).port}/mcp`,allowed_private_ips:['127.0.0.1']})).json().upstream;
+ const result=await manager.callTool({name:'server_refresh',arguments:{id:server.id}});
+ assert.equal(result.isError,true,JSON.stringify(result));
+ const principals=(f.hub.db.prepare("SELECT principal FROM audit_event WHERE action='http.error'").all() as {principal:string}[]).map(row=>row.principal);
+ assert.deepEqual(principals,['management:'+issued.client.id]);
+});

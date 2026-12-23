@@ -407,3 +407,18 @@ test('a gateway 503 during an emergency stop is recorded in the gateway bucket, 
     assert.deepEqual([...new Set(rows.map(row=>row.principal))],['gateway']);
   }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('an encoded path that reaches the gateway route during an emergency stop is still recorded under the gateway bucket',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'hub-emergency-encoded-'));const key=randomBytes(32);
+  const config=loadConfig({HUB_DATA_DIR:dir});writeFileSync(config.bootstrapTokenFile,'setup-test-token',{mode:0o600});writeFileSync(config.masterKeyFile,key,{mode:0o600});
+  const hub=new Hub(':memory:',key,config);const app=await createApp(hub);
+  try{
+    const profileId=hub.db.prepare('SELECT id FROM profile LIMIT 1').pluck().get() as string;
+    hub.db.prepare("INSERT INTO client(id,name,kind,profile_id,token_hash,status,created_at) VALUES('agent','agent','codex',?,?,'active',0)").run(profileId,hashToken('agent-token'));
+    hub.setSetting('emergency_stop','true');
+    const response=await app.inject({method:'POST',url:'/%6Dcp',payload:{},headers:{host:'127.0.0.1:8080',authorization:'Bearer agent-token'}});
+    assert.equal(response.statusCode,503,'the encoded path reaches the gateway route and its emergency stop');
+    const principals=(hub.db.prepare("SELECT principal FROM audit_event WHERE action='http.error'").all() as {principal:string}[]).map(row=>row.principal);
+    assert.deepEqual(principals,['gateway']);
+  }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
+});
