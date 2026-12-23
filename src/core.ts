@@ -16,6 +16,8 @@ export function hashToken(value: string): string { return createHash('sha256').u
 export function httpError(statusCode: number, message: string): Error & {statusCode:number} { return Object.assign(new Error(message), { statusCode }); }
 export function equalSecret(a: string, b: string): boolean { return timingSafeEqual(Buffer.from(hashToken(a)), Buffer.from(hashToken(b))); }
 export const SCHEMA_VERSION = 7;
+// Each principal keeps its newest rows, so one client's flood cannot evict the owner's or another client's events.
+const auditRowsPerPrincipal = 100000;
 
 const schema = `
 CREATE TABLE owner(id INTEGER PRIMARY KEY CHECK(id=1),password_hash TEXT NOT NULL,totp_secret TEXT,mfa_enabled INTEGER NOT NULL DEFAULT 0,last_totp_step INTEGER,created_at INTEGER NOT NULL);
@@ -249,7 +251,7 @@ export class Hub {
       this.db.prepare('DELETE FROM oauth_state WHERE expires_at<?').run(now);
       this.db.prepare('DELETE FROM approval WHERE expires_at<?').run(now);
       this.db.prepare('DELETE FROM audit_event WHERE ts<?').run(now-Number(this.setting('audit_retention_days')||this.config.auditRetentionDays)*86400_000);
-      this.db.prepare('DELETE FROM audit_event WHERE id IN (SELECT id FROM audit_event ORDER BY ts DESC LIMIT -1 OFFSET 100000)').run();
+      this.db.prepare('DELETE FROM audit_event WHERE id IN (SELECT id FROM (SELECT id,row_number() OVER (PARTITION BY principal ORDER BY ts DESC,id DESC) AS position FROM audit_event) WHERE position>?)').run(auditRowsPerPrincipal);
     })();
   }
 

@@ -153,3 +153,19 @@ test('v1 upgrade snapshots existing data, preserves valid grants and indexes his
     } finally {snapshot.close();}
   } finally {hub?.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('audit pruning keeps each principal\'s newest rows, so a flood cannot evict the owner', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hub-core-'));
+  const config = loadConfig({ HUB_DATA_DIR: dir });
+  const hub = new Hub(':memory:', randomBytes(32), config);
+  try {
+    const now = Date.now();
+    hub.db.prepare('INSERT INTO audit_event(id,ts,principal,action,resource,outcome,detail) VALUES(?,?,?,?,?,?,?)').run('owner-login', now - 600_000, 'owner', 'auth.login', '', 'ok', '');
+    const insert = hub.db.prepare('INSERT INTO audit_event(id,ts,principal,action,resource,outcome,detail) VALUES(?,?,?,?,?,?,?)');
+    hub.db.transaction(() => { for (let i = 0; i < 100_001; i++) insert.run(`flood-${i}`, now - i, 'client-flood', 'tool.call', 'tool', 'deny', ''); })();
+    hub.prune();
+    assert.equal(hub.db.prepare("SELECT count(*) FROM audit_event WHERE principal='client-flood'").pluck().get(), 100_000);
+    assert.equal(hub.db.prepare("SELECT count(*) FROM audit_event WHERE id='owner-login'").pluck().get(), 1);
+    assert.equal(hub.db.prepare("SELECT count(*) FROM audit_event WHERE principal='client-flood' AND id='flood-100000'").pluck().get(), 0);
+  } finally {hub?.close();rmSync(dir,{recursive:true,force:true});}
+});
