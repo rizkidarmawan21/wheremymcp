@@ -17,8 +17,8 @@ export function httpError(statusCode: number, message: string): Error & {statusC
 export function equalSecret(a: string, b: string): boolean { return timingSafeEqual(Buffer.from(hashToken(a)), Buffer.from(hashToken(b))); }
 export const SCHEMA_VERSION = 7;
 // Newest rows kept per bucket: owner and system each, delegated management principals, and one shared bucket for all other principals.
-const auditRowsOwnerOrSystem = 10000;
-const auditRowsManagement = 10000;
+const auditRowsOwnerOrSystem = 100000;
+const auditRowsManagement = 100000;
 const auditRowsShared = 100000;
 
 const schema = `
