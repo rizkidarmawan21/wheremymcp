@@ -230,3 +230,14 @@ test('config portability preserves undisclosed tool review state and safe remote
   assert.equal((target.db.prepare('SELECT risk FROM tool WHERE id=?').get(source.tool) as any).risk,'unreviewed');
   assert.equal((target.db.prepare('SELECT provider FROM connection WHERE id=?').get(source.connection) as any).provider,'remote_oauth');source.db.close();target.db.close();
 });
+test('restore reports the owner factors and provider credentials it puts back',async()=>{
+  const {dir,db,key,hub} = await fixture();
+  db.prepare('INSERT INTO owner(id,password_hash,created_at) VALUES(1,?,0)').run('owner-hash');
+  db.prepare('INSERT INTO recovery_code VALUES(?)').run('recovery-hash');
+  const backup = await createEncryptedBackup(hub);
+  const restored = await restoreBackup(join(dir,'backups',backup.name),key,join(dir,'restore-warnings'));
+  assert.equal(restored.warnings.length,2);
+  assert.match(restored.warnings[0]!,/owner password.*recovery codes/);
+  assert.match(restored.warnings[1]!,/Revoke any key or account/);
+  db.close();
+});

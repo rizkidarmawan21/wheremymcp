@@ -62,6 +62,13 @@ function validateDatabase(path:string) {
     return db;
   }catch(e){db.close();throw e;}
 }
+// Restore puts back the owner factors and provider credentials as they were at backup time; later changes are not undone.
+function restoreWarnings(db:ReturnType<typeof validateDatabase>):string[] {
+  const warnings:string[]=[];
+  if(db.prepare('SELECT count(*) FROM owner').pluck().get())warnings.push('The owner password, two-step login secret and recovery codes are back at their backup values. Change the password, set up two-step login again and create new recovery codes before relying on this instance.');
+  if(db.prepare('SELECT count(*) FROM connection WHERE credential IS NOT NULL').pluck().get())warnings.push('Provider connections are back with the credentials stored in the backup. Revoke any key or account that was revoked after the backup, at the provider and in the dashboard, before use.');
+  return warnings;
+}
 export async function restoreBackup(file:string,key:Buffer,target:string,options:{invalidateClients?:boolean;invalidateSessions?:boolean}={}) {
   const destination=resolve(target);await mkdir(destination,{recursive:true,mode:0o700});
   if((await lstat(destination)).isSymbolicLink())throw new Error('Symlink restore target rejected');
@@ -75,14 +82,15 @@ export async function restoreBackup(file:string,key:Buffer,target:string,options
     const scratch=join(destination,`.restore-${randomUUID()}`);
     try {
       await writeFile(scratch,bytes,{mode:0o600,flag:'wx'});const db=validateDatabase(scratch);
+      let warnings:string[]=[];
       try {db.transaction(()=>{
         if(options.invalidateSessions!==false){db.prepare('DELETE FROM session').run();db.prepare('DELETE FROM oauth_state').run();}
         if(envelope.manifest.schema_version>=7)db.prepare('DELETE FROM trusted_device').run();
         if(options.invalidateClients){db.prepare("UPDATE client SET status='revoked'").run();if(envelope.manifest.schema_version>=3)db.prepare("UPDATE management_client SET status='revoked'").run();}
-      })();db.pragma('wal_checkpoint(TRUNCATE)');}finally{db.close();}
+      })();db.pragma('wal_checkpoint(TRUNCATE)');warnings=restoreWarnings(db);}finally{db.close();}
       const handle=await open(scratch,'r');try{await handle.sync();}finally{await handle.close();}
       await rename(scratch,join(destination,'hub.sqlite'));await syncDir(destination);
-      return {target:destination,sessions_invalidated:options.invalidateSessions!==false,clients_invalidated:!!options.invalidateClients};
+      return {target:destination,sessions_invalidated:options.invalidateSessions!==false,clients_invalidated:!!options.invalidateClients,warnings};
     }finally{await rm(scratch,{force:true});await rm(`${scratch}-wal`,{force:true});await rm(`${scratch}-shm`,{force:true});}
   });
 }
