@@ -312,6 +312,7 @@ test('outages pause a server briefly and recover without owner action',async t=>
  f.setRpcError('Note not found');for(let i=0;i<6;i++)assert.equal(await call(),'upstream_error');f.setRpcError('');
  assert.equal(await call(),'success','Answers with an error mean the server is alive');
  f.setHttpStatus(500);for(let i=0;i<5;i++)assert.equal(await call(),'server_unavailable');
+ assert.equal(f.events.filter((e:any)=>e.action==='upstream.circuit_open').at(-1)?.principal,'gateway','the pause is recorded under the gateway bucket, not owner');
  assert.equal((await f.app.inject({method:'POST',url:`/api/v1/upstreams/${u.id}/refresh`,headers:{'x-owner':'yes'}})).statusCode,502);
  assert.equal(status(),'active');f.setHttpStatus(200);const before=f.authHeaders.length;assert.equal(await call(),'server_unavailable');assert.equal(f.authHeaders.length,before,'A paused server must not be contacted');
  const real=Date.now;t.after(()=>{Date.now=real;});Date.now=()=>real()+31_000;assert.equal(await call(),'success');Date.now=real;assert.equal(await call(),'success');

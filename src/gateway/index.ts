@@ -134,7 +134,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
  };
  const serverFailed=(id:string)=>{
   const breaker=breakers.get(id)??{failures:0,openUntil:0,trial:false};breaker.failures++;breakers.set(id,breaker);
-  if(breaker.failures>=breakerFailures){breaker.openUntil=Date.now()+breakerPause;pool.close(id);audit('upstream.circuit_open',id,'paused','repeated_failure');}
+  if(breaker.failures>=breakerFailures){breaker.openUntil=Date.now()+breakerPause;pool.close(id);audit('upstream.circuit_open',id,'paused','repeated_failure','gateway');}
  };
  function authorization(client:ClientRow,tool:ToolRow):Upstream {
   if(stopped())fail('gateway_stopped',403);
