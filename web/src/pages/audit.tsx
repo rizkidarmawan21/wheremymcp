@@ -88,16 +88,17 @@ function Events({ filters }: { filters: Record<string, string> }) {
       v1<{ profiles: Profile[] }>("profiles"),
     ])
     setOlder(null)
+    const clientNames = new Map<string, string>(clients.clients.map((client) => [client.id, client.name] as const))
     const names = new Map<string, string>([
-      ...clients.clients.map((client) => [client.id, client.name] as const),
+      ...clientNames,
       ...tools.tools.map((tool) => [tool.id, tool.gateway_name] as const),
       ...[...servers.upstreams, ...profiles.profiles].map((item) => [item.id, item.name] as const),
     ])
-    return { ...first, names }
+    return { ...first, names, clientNames }
   })
   return (
     <Load query={query}>
-      {({ events, next_cursor, names }) => {
+      {({ events, next_cursor, names, clientNames }) => {
         const rows = [...events, ...(older?.events ?? [])]
         const cursor = older ? older.cursor : next_cursor
         if (!rows.length) return <EmptyState icon={<ActivityIcon />} title="Nothing here" description="No recorded event matches." />
@@ -123,7 +124,7 @@ function Events({ filters }: { filters: Record<string, string> }) {
                       </TableCell>
                       <TableCell>{outcomeStatus(event)}</TableCell>
                       <TableCell className="hidden max-w-40 truncate sm:table-cell" title={event.principal}>
-                        {names.get(event.principal) ?? event.principal}
+                        {clientNames.has(event.principal) ? `Client: ${clientNames.get(event.principal)}` : event.principal}
                       </TableCell>
                       <TableCell className="hidden max-w-72 md:table-cell">
                         <p className="truncate" title={event.resource}>
