@@ -1,6 +1,6 @@
 # Backup, restore and key rotation
 
-Backups use SQLite's online backup API, then encrypt the entire snapshot with AES-256-GCM. HKDF derives a backup-specific key with random salt from the external 32-byte master key. A versioned manifest binds schema version, creation timestamp and plaintext SHA-256 as authenticated data. Credentials, sessions and metadata are inside the encrypted payload; the key is not bundled. Current database schema is v2. Restore accepts supported v1 backups; startup applies the v2 migration after restore.
+Backups use SQLite's online backup API, then encrypt the entire snapshot with AES-256-GCM. HKDF derives a backup-specific key with random salt from the external 32-byte master key. A versioned manifest binds schema version, creation timestamp and plaintext SHA-256 as authenticated data. Credentials, sessions and metadata are inside the encrypted payload; the key is not bundled. Current database schema is v7. Restore accepts backups from schema v1 through v7; startup applies any pending migrations after restore.
 
 The live SQLite database is not whole-database encrypted: vault fields are encrypted, while registry/audit metadata remains visible to filesystem readers. Protect the state volume and host backups. Use encrypted disks where the threat model requires it.
 
