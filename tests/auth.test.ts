@@ -8,6 +8,7 @@ import { Hub, hashToken } from '../src/core.js';
 import { loadConfig } from '../src/config.js';
 import { createApp } from '../src/app.js';
 import { passwordHash } from '../src/auth.js';
+import { verify } from 'argon2';
 
 test('owner claim is single-use, cookie admin cannot be replaced with a client token, mutations need CSRF', async () => {
   const dir=mkdtempSync(join(tmpdir(),'hub-auth-')); const key=randomBytes(32);
@@ -327,4 +328,23 @@ test('one browser rotating its device cookie does not evict another trusted brow
     for(let i=0;i<3;i++)assert.equal((await from({password:wrong})).statusCode,401);
     assert.equal((await from({password},{cookie:`hub_device=${other}`})).statusCode,200,'the other browser keeps its exemption while the lock is active');
   }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('a password change cannot overwrite a newer password that committed while it hashed',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'hub-password-race-')); const key=randomBytes(32);
+  const config=loadConfig({HUB_DATA_DIR:dir}); writeFileSync(config.bootstrapTokenFile,'setup-test-token',{mode:0o600}); writeFileSync(config.masterKeyFile,key,{mode:0o600});
+  const hub=new Hub(':memory:',key,config); const app=await createApp(hub); const host='127.0.0.1:8080';
+  const current='Correct-horse.battery/staple-2026',rival='Rival-horse.battery/staple-2026';
+  try {
+    await app.inject({method:'POST',url:'/setup/claim',headers:{host},payload:{setup_token:'setup-test-token',password:current}});
+    const login=await app.inject({method:'POST',url:'/auth/session',headers:{host},payload:{password:current}});
+    const cookie=String(login.headers['set-cookie']).split(';')[0]!; const csrf=login.json().csrf_token;
+    // Another password change commits after this request has checked the old password, before it writes.
+    const verifyStepUp=hub.verifyStepUp.bind(hub);
+    (hub as any).verifyStepUp=async(...args:any[])=>{const ok=await (verifyStepUp as any)(...args);if(ok)hub.db.prepare('UPDATE owner SET password_hash=? WHERE id=1').run(await passwordHash(rival));return ok;};
+    const response=await app.inject({method:'POST',url:'/auth/password',headers:{host,cookie,'x-csrf-token':csrf},payload:{password:current,new_password:'Mine-horse.battery/staple-2026'}});
+    assert.equal(response.statusCode,409);
+    const stored=hub.db.prepare('SELECT password_hash FROM owner WHERE id=1').get() as {password_hash:string};
+    assert.equal(await verify(stored.password_hash,rival),true,'the newer password must survive');
+  } finally { await app.close(); hub.close(); rmSync(dir,{recursive:true,force:true}); }
 });

@@ -187,8 +187,13 @@ export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:Owne
   });
   app.post('/auth/password',{preHandler:requireOwner,config:limited},async(request,reply)=>{
     const body=z.object({password:z.string().max(1024),new_password:passwordSchema,totp:z.string().max(10).optional()}).strict().parse(request.body);
+    // The hash read here is the one verifyStepUp checks, since nothing awaits between the two.
+    const verified=(hub.db.prepare('SELECT password_hash FROM owner WHERE id=1').get() as {password_hash:string}).password_hash;
     if(!(await hub.verifyStepUp(body.password,body.totp)))throw httpError(403,'Step-up authentication failed');
-    hub.db.prepare('UPDATE owner SET password_hash=? WHERE id=1').run(await passwordHash(body.new_password));clearSessions(hub);devices.clear();devices.remember(request,reply);hub.audit({action:'auth.password.change',principal:'owner'});return {ok:true,reauthenticate:true};
+    const next=await passwordHash(body.new_password);
+    // A password change that committed while this request hashed wins; this one must not overwrite it.
+    if(hub.db.prepare('UPDATE owner SET password_hash=? WHERE id=1 AND password_hash=?').run(next,verified).changes!==1)throw httpError(409,'Owner password changed during this request');
+    clearSessions(hub);devices.clear();devices.remember(request,reply);hub.audit({action:'auth.password.change',principal:'owner'});return {ok:true,reauthenticate:true};
   });
   app.post('/auth/recovery-codes',{preHandler:requireOwner,config:limited},async(request)=>{
     const body=z.object({password:z.string().max(1024),totp:z.string().max(10).optional()}).strict().parse(request.body);
