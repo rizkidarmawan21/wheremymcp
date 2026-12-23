@@ -29,7 +29,7 @@ const writesField: FieldSpec = {
   name: "allow_writes",
   label: "Let write tools run without approval",
   type: "switch",
-  value: true,
+  value: false,
   hint: "Agents can then create and change data on this server directly. Delete tools always need your approval.",
 }
 
