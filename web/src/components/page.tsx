@@ -141,7 +141,7 @@ export function CopyButton({ text, label = "Copy", ...props }: { text: string; l
 }
 
 // Hidden and direction-control characters, except tab and line breaks. Review screens show them as escapes.
-const hiddenCharacters = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\p{Cf}]/gu
+const hiddenCharacters = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u2028\u2029\p{Cf}\p{Default_Ignorable_Code_Point}]/gu
 export const showHidden = (text: string) => text.replace(hiddenCharacters, (character) => `\\u{${character.codePointAt(0)!.toString(16).toUpperCase()}}`)
 export function HiddenNotice({ text }: { text: string }) {
   if (text.search(hiddenCharacters) === -1) return null
