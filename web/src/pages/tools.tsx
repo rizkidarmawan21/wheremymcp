@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button"
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { useQuery, v1 } from "@/lib/api"
+import { ApiError, useQuery, v1 } from "@/lib/api"
 import { summarize } from "@/lib/format"
 import { drifted, type Tool } from "@/lib/types"
 
@@ -143,7 +143,18 @@ function Review({ tool, done }: { tool: Tool; done: () => Promise<void> }) {
   const changed = drifted(tool)
   const current = { description: tool.description, input_schema: tool.input_schema, annotations: tool.annotations }
   const save = async (enabled: boolean, risk: string) => {
-    await v1(`tools/${tool.id}/approve`, "POST", { risk, enabled, fingerprint: tool.fingerprint })
+    try {
+      await v1(`tools/${tool.id}/approve`, "POST", { risk, enabled, fingerprint: tool.fingerprint })
+    } catch (error) {
+      // The server changed the tool after this dialog opened. Nothing was enabled; the owner must review the new version.
+      if (error instanceof ApiError && error.status === 409 && error.message.startsWith("tool_changed_since_review")) {
+        close()
+        toast.error(`${tool.name} changed after you opened it, so nothing was saved. The list is reloaded; open Review again to see the current version.`)
+        await done()
+        return
+      }
+      throw error
+    }
     close()
     toast.success(enabled ? `${tool.name} is enabled.` : `${tool.name} is off.`)
     await done()
