@@ -27,11 +27,14 @@ function requireManager(hub:Hub,request:FastifyRequest,source:CredentialSource='
  if(!row||row.status!=='active'||(row.expires_at!==null&&row.expires_at<=Date.now()))throw httpError(401,'Management token is invalid or expired');
  hub.db.prepare(source==='legacy'?'UPDATE management_client SET last_used=? WHERE id=?':'UPDATE client SET last_used=? WHERE id=?').run(Date.now(),row.id);return {...row,source};
 }
-function authorize(hub:Hub,context:Dispatch):void{
+function authorize(hub:Hub,context:Dispatch,scope:Scope=context.scope):void{
  const row=hub.db.prepare(context.source==='legacy'?'SELECT * FROM management_client WHERE id=?':'SELECT token_hash,status,expires_at,management_scopes AS scopes FROM client WHERE id=?').get(context.id) as Manager|undefined;
  if(!row||row.token_hash!==context.hash||row.status!=='active'||(row.expires_at!==null&&row.expires_at<=Date.now()))throw httpError(401,'Management token is invalid or expired');
- if(!JSON.parse(row.scopes).includes(context.scope))throw httpError(403,'Management scope required: '+context.scope);
+ if(!JSON.parse(row.scopes).includes(scope))throw httpError(403,'Management scope required: '+scope);
 }
+// Rechecks a delegated request's token, status and scope against the database. No-op for owner requests.
+// Call after an await and before any write that the delegated caller started.
+export function assertDelegation(hub:Hub,request:FastifyRequest,scope?:Scope):void{const context=dispatchRequests.get(request);if(context)authorize(hub,context,scope);}
 export async function verifyOwnerStepUp(hub:Hub,request:FastifyRequest,body:{password?:string;totp?:string}):Promise<void>{
  if(!request.ownerSession)throw httpError(403,'Owner session required for management credentials');
  if(!await hub.verifyStepUp(body.password??'',body.totp))throw httpError(403,'Owner password and MFA verification required');

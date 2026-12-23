@@ -216,3 +216,28 @@ test('unified management issuance requires the owner second factor when MFA is e
  const otp=new TOTP({issuer:'WhereMyMCP',label:'Owner',algorithm:'SHA1',digits:6,period:30,secret});
  assert.equal((await f.owner('POST','/api/v1/clients',{...body,totp:otp.generate()})).statusCode,201);
 });
+
+test('a delegated manager cannot reactivate a revoked agent client, but the owner dashboard can',async t=>{
+ const f=await fixture(t),manager=await f.connect((await f.issue(['write'])).token);
+ const profile=f.hub.db.prepare('SELECT id FROM profile WHERE is_default=1').get() as any;
+ const client=(await f.owner('POST','/api/v1/clients',{name:'Retired',kind:'codex',profile_id:profile.id})).json().client;
+ assert.equal((await f.owner('POST',`/api/v1/clients/${client.id}/revoke`)).statusCode,200);
+ const refused=await manager.callTool({name:'client_rotate',arguments:{id:client.id}});
+ assert.equal(refused.isError,true,JSON.stringify(refused));
+ assert.equal(f.hub.db.prepare('SELECT status FROM client WHERE id=?').get(client.id)?.['status'],'revoked');
+ assert.equal((await f.owner('POST',`/api/v1/clients/${client.id}/rotate`,{})).statusCode,200,'the owner can still reactivate it');
+});
+
+test('a delete-only manager cannot move clients to another profile; a write manager can',async t=>{
+ const f=await fixture(t);
+ const defaultProfile=(f.hub.db.prepare('SELECT id FROM profile WHERE is_default=1').get() as any).id;
+ const custom=(await f.owner('POST','/api/v1/profiles',{name:'Narrow'})).json().profile.id;
+ const client=(await f.owner('POST','/api/v1/clients',{name:'Narrow agent',kind:'codex',profile_id:custom})).json().client;
+ const deleteOnly=await f.connect((await f.issue(['delete'])).token);
+ const refused=await deleteOnly.callTool({name:'profile_delete',arguments:{id:custom,replacement_profile_id:defaultProfile,confirm:true}});
+ assert.equal(refused.isError,true,JSON.stringify(refused));
+ assert.equal(f.hub.db.prepare('SELECT profile_id FROM client WHERE id=?').get(client.id)?.['profile_id'],custom);
+ const writer=await f.connect((await f.issue(['write','delete'])).token);
+ value(await writer.callTool({name:'profile_delete',arguments:{id:custom,replacement_profile_id:defaultProfile,confirm:true}}));
+ assert.equal(f.hub.db.prepare('SELECT profile_id FROM client WHERE id=?').get(client.id)?.['profile_id'],defaultProfile);
+});

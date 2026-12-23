@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { Hub, hashToken, httpError, SCHEMA_VERSION, type OwnerGuard } from './core.js';
-import {managementScopes,verifyOwnerStepUp} from './management.js';
+import {managementScopes,verifyOwnerStepUp,isDelegated,assertDelegation} from './management.js';
 import {clientKinds,clientConfig} from './clients.js';
 
 const idSchema=z.string().uuid();
@@ -54,6 +54,8 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
       if(replacement&&!hub.db.prepare('SELECT id FROM profile WHERE id=?').get(replacement))throw httpError(404,'Replacement profile not found');
       if(hub.db.prepare('SELECT id FROM client WHERE profile_id=?').get(id)){
         if(!replacement)throw httpError(409,'Choose a replacement profile for the clients using this profile');
+        // Moving clients to another profile changes what they may call, which is Write authority.
+        if(isDelegated(request))assertDelegation(hub,request,'write');
         hub.db.prepare('DELETE FROM approval WHERE client_id IN (SELECT id FROM client WHERE profile_id=?)').run(id);
         hub.db.prepare('UPDATE client SET profile_id=? WHERE profile_id=?').run(replacement,id);
       }
@@ -70,8 +72,10 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
   });
   app.post('/api/v1/clients/:id/revoke',route,async(request)=>{const id=params(request);if(!hub.db.prepare("UPDATE client SET status='revoked' WHERE id=?").run(id).changes)throw httpError(404,'Client not found');hub.db.prepare('DELETE FROM approval WHERE client_id=?').run(id);hub.audit({principal:'owner',action:'client.revoke',resource:id});return {ok:true};});
   app.post('/api/v1/clients/:id/rotate',{...route,config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async(request)=>{
-    const id=params(request),client=hub.db.prepare('SELECT expires_at,management_scopes FROM client WHERE id=?').get(id) as any;
+    const id=params(request),client=hub.db.prepare('SELECT expires_at,management_scopes,status FROM client WHERE id=?').get(id) as any;
     if(!client)throw httpError(404,'Client not found');if(client.expires_at!==null&&client.expires_at<=Date.now())throw httpError(409,'Expired client cannot be rotated. Create a new client with a new expiry period.');
+    // A revoked client stays revoked for delegated managers; only the owner can reactivate it.
+    if(isDelegated(request)&&client.status!=='active')throw httpError(409,'Revoked client cannot be rotated by a delegated manager');
     // Delegated rotation must never reveal a token that carries management authority.
     if(JSON.parse(client.management_scopes).length)await verifyOwnerStepUp(hub,request,z.object({password:z.string().max(1024).optional(),totp:z.string().max(10).optional()}).strict().parse(request.body??{}));
     const token=`umcp_${randomBytes(32).toString('base64url')}`;hub.db.prepare("UPDATE client SET token_hash=?,status='active' WHERE id=?").run(hashToken(token),id);hub.db.prepare('DELETE FROM approval WHERE client_id=?').run(id);hub.audit({principal:'owner',action:'client.rotate',resource:id});return {token};
