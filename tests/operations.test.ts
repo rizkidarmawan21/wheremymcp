@@ -257,7 +257,11 @@ test('restore still reads a format 1 backup written by an earlier release',async
   const cipher=createCipheriv('aes-256-gcm',Buffer.from(hkdfSync('sha256',key,salt,'unifymcp-backup-v1',32)),iv); cipher.setAAD(Buffer.from(JSON.stringify(manifest)));
   const ciphertext=Buffer.concat([cipher.update(bytes),cipher.final()]);
   await mkdir(join(dir,'backups'),{recursive:true});
-  await writeFile(join(dir,'backups','legacy.umcp'),JSON.stringify({manifest,salt:salt.toString('base64'),iv:iv.toString('base64'),tag:cipher.getAuthTag().toString('base64'),ciphertext:ciphertext.toString('base64')}));
+  const envelope={manifest,salt:salt.toString('base64'),iv:iv.toString('base64'),tag:cipher.getAuthTag().toString('base64'),ciphertext:ciphertext.toString('base64')};
+  await writeFile(join(dir,'backups','legacy.umcp'),JSON.stringify(envelope));
+  // A truncated tag must not verify: the decipher is fixed to a 16-byte tag.
+  await writeFile(join(dir,'backups','legacy-short-tag.umcp'),JSON.stringify({...envelope,tag:Buffer.from(envelope.tag,'base64').subarray(0,4).toString('base64')}));
+  await assert.rejects(restoreBackup(join(dir,'backups','legacy-short-tag.umcp'),key,join(dir,'restore-legacy-short')));
   await restoreBackup(join(dir,'backups','legacy.umcp'),key,join(dir,'restore-legacy'));
   const restored=new Database(join(dir,'restore-legacy','hub.sqlite'));
   assert.equal(restored.prepare("SELECT credential FROM connection WHERE id='one'").pluck().get(),'secret-canary');

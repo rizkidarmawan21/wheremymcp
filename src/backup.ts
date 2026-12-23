@@ -109,7 +109,7 @@ async function decryptStreamed(handle:FileHandle,file:string,key:Buffer,output:s
   const envelope=JSON.parse(header.toString('utf8')) as {manifest:BackupManifest;salt:string;iv:string};
   checkManifest(envelope.manifest,BACKUP_FORMAT);
   const tag=Buffer.alloc(GCM_TAG_BYTES);await handle.read(tag,0,GCM_TAG_BYTES,ciphertextEnd);
-  const decipher=createDecipheriv('aes-256-gcm',backupKey(key,Buffer.from(envelope.salt,'base64')),Buffer.from(envelope.iv,'base64'));
+  const decipher=createDecipheriv('aes-256-gcm',backupKey(key,Buffer.from(envelope.salt,'base64')),Buffer.from(envelope.iv,'base64'),{authTagLength:GCM_TAG_BYTES});
   decipher.setAAD(header);decipher.setAuthTag(tag);
   // The GCM tag is checked when the stream ends, so a tampered ciphertext fails the pipeline rather than the digest.
   await pipeline(createReadStream(file,{start:ciphertextStart,end:ciphertextEnd-1}),decipher,createWriteStream(output,{mode:0o600,flags:'wx'}));
@@ -120,7 +120,7 @@ async function decryptStreamed(handle:FileHandle,file:string,key:Buffer,output:s
 async function decryptLegacy(file:string,key:Buffer,output:string):Promise<number> {
   const envelope=JSON.parse(await readFile(file,'utf8')) as {manifest:BackupManifest;salt:string;iv:string;tag:string;ciphertext:string};
   checkManifest(envelope.manifest,LEGACY_BACKUP_FORMAT);
-  const decipher=createDecipheriv('aes-256-gcm',backupKey(key,Buffer.from(envelope.salt,'base64')),Buffer.from(envelope.iv,'base64'));
+  const decipher=createDecipheriv('aes-256-gcm',backupKey(key,Buffer.from(envelope.salt,'base64')),Buffer.from(envelope.iv,'base64'),{authTagLength:GCM_TAG_BYTES});
   decipher.setAAD(Buffer.from(JSON.stringify(envelope.manifest)));decipher.setAuthTag(Buffer.from(envelope.tag,'base64'));
   const bytes=Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext,'base64')),decipher.final()]);if(digest(bytes)!==envelope.manifest.sha256)throw new Error('Backup digest mismatch');
   await writeFile(output,bytes,{mode:0o600,flag:'wx'});
