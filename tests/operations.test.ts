@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, mkdir, writeFile, symlink, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createCipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { createEncryptedBackup, restoreBackup, withOperationLock, acquireRuntimeLease } from '../src/backup.js';
 import { importSkill, approveSkill, planSkillSync, applySkillSync } from '../src/skills.js';
@@ -26,9 +26,14 @@ test('encrypted online backup restores a consistent database; wrong key/tamperin
   const backup = await createEncryptedBackup(hub); const bytes = await readFile(join(dir,'backups',backup.name));
   assert.equal(bytes.includes(Buffer.from('secret-canary')),false);
   await assert.rejects(restoreBackup(join(dir,'backups',backup.name),randomBytes(32),join(dir,'wrong')));
-  const tampered = JSON.parse(bytes.toString()); tampered.manifest.created_at++;
-  await writeFile(join(dir,'tampered'),JSON.stringify(tampered));
+  // A changed digit in the authenticated header, then one flipped ciphertext bit before the tag: both must be refused.
+  const headerTampered = Buffer.from(bytes); const digitAt = headerTampered.indexOf('"created_at":')+'"created_at":'.length;
+  headerTampered[digitAt] = headerTampered[digitAt] === 0x39 ? 0x30 : headerTampered[digitAt]+1;
+  await writeFile(join(dir,'tampered'),headerTampered);
   await assert.rejects(restoreBackup(join(dir,'tampered'),key,join(dir,'tampered-target')));
+  const cipherTampered = Buffer.from(bytes); cipherTampered[cipherTampered.length-20] ^= 1;
+  await writeFile(join(dir,'tampered-cipher'),cipherTampered);
+  await assert.rejects(restoreBackup(join(dir,'tampered-cipher'),key,join(dir,'tampered-cipher-target')));
   const target = join(dir,'restore'); await restoreBackup(join(dir,'backups',backup.name),key,target,{invalidateClients:true});
   const restored = new Database(join(target,'hub.sqlite'));
   assert.equal(restored.prepare('SELECT status FROM management_client').pluck().get(),'revoked');
@@ -241,4 +246,21 @@ test('restore reports the owner factors and provider credentials it puts back',a
   assert.match(restored.warnings[1]!,/Two-step login is back on.*public mode.*private mode/);
   assert.match(restored.warnings[2]!,/Revoke any key or account/);
   db.close();
+});
+test('restore still reads a format 1 backup written by an earlier release',async()=>{
+  const {dir,db,key,hub} = await fixture();
+  // Same layout the format 1 writer produced: one JSON envelope with base64 ciphertext and the manifest as AAD.
+  const snapshot=join(dir,'legacy-snapshot'); await db.backup(snapshot);
+  const bytes=await readFile(snapshot);
+  const manifest={format:1,created_at:Date.now(),schema_version:(db.prepare('SELECT max(version) AS version FROM schema_migration').get() as {version:number}).version,sha256:createHash('sha256').update(bytes).digest('hex')};
+  const salt=randomBytes(32),iv=randomBytes(12);
+  const cipher=createCipheriv('aes-256-gcm',Buffer.from(hkdfSync('sha256',key,salt,'unifymcp-backup-v1',32)),iv); cipher.setAAD(Buffer.from(JSON.stringify(manifest)));
+  const ciphertext=Buffer.concat([cipher.update(bytes),cipher.final()]);
+  await mkdir(join(dir,'backups'),{recursive:true});
+  await writeFile(join(dir,'backups','legacy.umcp'),JSON.stringify({manifest,salt:salt.toString('base64'),iv:iv.toString('base64'),tag:cipher.getAuthTag().toString('base64'),ciphertext:ciphertext.toString('base64')}));
+  await restoreBackup(join(dir,'backups','legacy.umcp'),key,join(dir,'restore-legacy'));
+  const restored=new Database(join(dir,'restore-legacy','hub.sqlite'));
+  assert.equal(restored.prepare("SELECT credential FROM connection WHERE id='one'").pluck().get(),'secret-canary');
+  restored.close();db.close();
+  void hub;
 });

@@ -1,7 +1,8 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile, rename, rm, readdir, stat, lstat, copyFile, open } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rename, rm, readdir, stat, lstat, copyFile, open, appendFile, type FileHandle } from 'node:fs/promises';
 import { join, dirname, resolve, sep } from 'node:path';
-import { mkdirSync, chmodSync, constants } from 'node:fs';
+import { mkdirSync, chmodSync, constants, createReadStream, createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
 import { isIP } from 'node:net';
 import { z } from 'zod';
 import { isAllowedAddress } from './gateway/network.js';
@@ -10,8 +11,17 @@ import type { FastifyInstance, preHandlerHookHandler } from 'fastify';
 import { SCHEMA_VERSION, type Hub } from './core.js';
 import { importSkill, listSkills, approveSkill } from './skills.js';
 
-const BACKUP_FORMAT=1;
+// Format 2 is streamed: magic, a 4-byte header length, the JSON header (manifest, salt, IV; authenticated as AAD),
+// the AES-256-GCM ciphertext in chunks, then the 16-byte tag. Format 1 was one JSON envelope and is still restorable.
+const BACKUP_FORMAT=2;
+const LEGACY_BACKUP_FORMAT=1;
+const BACKUP_MAGIC=Buffer.from('UMCPBK02');
+const GCM_TAG_BYTES=16;
+const MAX_BACKUP_HEADER_BYTES=65536;
+type BackupManifest={format:number;created_at:number;schema_version:number;sha256:string};
 const digest=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
+async function fileDigest(path:string){const hash=createHash('sha256');for await(const chunk of createReadStream(path))hash.update(chunk);return hash.digest('hex');}
+function checkManifest(manifest:BackupManifest|undefined,format:number){if(manifest?.format!==format||!Number.isInteger(manifest.schema_version)||manifest.schema_version<1||manifest.schema_version>SCHEMA_VERSION||typeof manifest.sha256!=='string')throw new Error('Unsupported backup format/schema');}
 function backupKey(key:Buffer,salt:Buffer) { if(key.length!==32) throw new Error('Master key must contain 32 raw bytes'); return Buffer.from(hkdfSync('sha256',key,salt,'unifymcp-backup-v1',32)); }
 function acquireSQLiteLease(dataDir:string,name:string):()=>void {
   mkdirSync(dataDir,{recursive:true,mode:0o700});const file=join(dataDir,name);
@@ -30,14 +40,20 @@ export async function withOperationLock<T>(dataDir:string,offline:boolean,fn:()=
 export async function createEncryptedBackup(hub:Hub) {
   return withOperationLock(hub.config.dataDir,false,async()=>{
     const dir=join(hub.config.dataDir,'backups'); await mkdir(dir,{recursive:true,mode:0o700});
-    const scratch=join(dir,`.snapshot-${randomUUID()}`); const name=`backup-${Date.now()}-${randomUUID()}.umcp`;
+    const scratch=join(dir,`.snapshot-${randomUUID()}`); const name=`backup-${Date.now()}-${randomUUID()}.umcp`; const temp=join(dir,`${name}.tmp`);
     try {
-      await hub.db.backup(scratch); const bytes=await readFile(scratch); const manifest={format:BACKUP_FORMAT,created_at:Date.now(),schema_version:(hub.db.prepare('SELECT max(version) AS version FROM schema_migration').get() as {version:number}).version,sha256:digest(bytes)};
-      const salt=randomBytes(32),iv=randomBytes(12); const key=await readFile(hub.config.masterKeyFile); if(!hub.key.equals(key))throw new Error('Master key changed; reopen the database before backing up'); const cipher=createCipheriv('aes-256-gcm',backupKey(key,salt),iv); cipher.setAAD(Buffer.from(JSON.stringify(manifest)));
-      const ciphertext=Buffer.concat([cipher.update(bytes),cipher.final()]); const payload=JSON.stringify({manifest,salt:salt.toString('base64'),iv:iv.toString('base64'),tag:cipher.getAuthTag().toString('base64'),ciphertext:ciphertext.toString('base64')});
-      await writeFile(join(dir,`${name}.tmp`),payload,{flag:'wx',mode:0o600}); await rename(join(dir,`${name}.tmp`),join(dir,name)); hub.audit({action:'backup.create',resource:name});
-      return {name,created_at:manifest.created_at,size:Buffer.byteLength(payload)};
-    }finally{await rm(scratch,{force:true});}
+      await hub.db.backup(scratch);
+      // Memory stays flat: the snapshot is hashed first, because the digest is authenticated in the header, then encrypted in chunks.
+      const manifest:BackupManifest={format:BACKUP_FORMAT,created_at:Date.now(),schema_version:(hub.db.prepare('SELECT max(version) AS version FROM schema_migration').get() as {version:number}).version,sha256:await fileDigest(scratch)};
+      const salt=randomBytes(32),iv=randomBytes(12); const key=await readFile(hub.config.masterKeyFile); if(!hub.key.equals(key))throw new Error('Master key changed; reopen the database before backing up');
+      const header=Buffer.from(JSON.stringify({manifest,salt:salt.toString('base64'),iv:iv.toString('base64')}));
+      const cipher=createCipheriv('aes-256-gcm',backupKey(key,salt),iv); cipher.setAAD(header);
+      const prefix=Buffer.alloc(BACKUP_MAGIC.length+4); BACKUP_MAGIC.copy(prefix); prefix.writeUInt32BE(header.length,BACKUP_MAGIC.length);
+      await writeFile(temp,Buffer.concat([prefix,header]),{flag:'wx',mode:0o600});
+      await pipeline(createReadStream(scratch),cipher,createWriteStream(temp,{flags:'a'}));
+      await appendFile(temp,cipher.getAuthTag()); await rename(temp,join(dir,name)); hub.audit({action:'backup.create',resource:name});
+      return {name,created_at:manifest.created_at,size:(await stat(join(dir,name))).size};
+    }finally{await rm(scratch,{force:true});await rm(temp,{force:true});}
   });
 }
 function validateDatabase(path:string) {
@@ -71,24 +87,58 @@ function restoreWarnings(db:ReturnType<typeof validateDatabase>):string[] {
   if(db.prepare('SELECT count(*) FROM connection WHERE credential IS NOT NULL').pluck().get())warnings.push('Provider connections are back with the credentials stored in the backup. Revoke any key or account that was revoked after the backup, at the provider and in the dashboard, before use.');
   return warnings;
 }
+// Writes the decrypted snapshot to output and returns its schema version. The snapshot is checked against the manifest digest.
+async function decryptBackup(file:string,key:Buffer,output:string):Promise<number> {
+  const handle=await open(file,'r');
+  try {
+    const magic=Buffer.alloc(BACKUP_MAGIC.length);
+    const {bytesRead}=await handle.read(magic,0,magic.length,0);
+    if(bytesRead===magic.length&&magic.equals(BACKUP_MAGIC))return await decryptStreamed(handle,file,key,output);
+  } finally {await handle.close();}
+  return decryptLegacy(file,key,output);
+}
+async function decryptStreamed(handle:FileHandle,file:string,key:Buffer,output:string):Promise<number> {
+  const {size}=await handle.stat();
+  const prefix=Buffer.alloc(BACKUP_MAGIC.length+4);
+  if(size<prefix.length+GCM_TAG_BYTES)throw new Error('Unsupported backup format/schema');
+  await handle.read(prefix,0,prefix.length,0);
+  const headerLength=prefix.readUInt32BE(BACKUP_MAGIC.length);
+  const ciphertextStart=prefix.length+headerLength,ciphertextEnd=size-GCM_TAG_BYTES;
+  if(headerLength===0||headerLength>MAX_BACKUP_HEADER_BYTES||ciphertextEnd<=ciphertextStart)throw new Error('Unsupported backup format/schema');
+  const header=Buffer.alloc(headerLength);await handle.read(header,0,headerLength,prefix.length);
+  const envelope=JSON.parse(header.toString('utf8')) as {manifest:BackupManifest;salt:string;iv:string};
+  checkManifest(envelope.manifest,BACKUP_FORMAT);
+  const tag=Buffer.alloc(GCM_TAG_BYTES);await handle.read(tag,0,GCM_TAG_BYTES,ciphertextEnd);
+  const decipher=createDecipheriv('aes-256-gcm',backupKey(key,Buffer.from(envelope.salt,'base64')),Buffer.from(envelope.iv,'base64'));
+  decipher.setAAD(header);decipher.setAuthTag(tag);
+  // The GCM tag is checked when the stream ends, so a tampered ciphertext fails the pipeline rather than the digest.
+  await pipeline(createReadStream(file,{start:ciphertextStart,end:ciphertextEnd-1}),decipher,createWriteStream(output,{mode:0o600,flags:'wx'}));
+  if(await fileDigest(output)!==envelope.manifest.sha256)throw new Error('Backup digest mismatch');
+  return envelope.manifest.schema_version;
+}
+// Format 1 from earlier releases: one JSON envelope with base64 ciphertext, read whole.
+async function decryptLegacy(file:string,key:Buffer,output:string):Promise<number> {
+  const envelope=JSON.parse(await readFile(file,'utf8')) as {manifest:BackupManifest;salt:string;iv:string;tag:string;ciphertext:string};
+  checkManifest(envelope.manifest,LEGACY_BACKUP_FORMAT);
+  const decipher=createDecipheriv('aes-256-gcm',backupKey(key,Buffer.from(envelope.salt,'base64')),Buffer.from(envelope.iv,'base64'));
+  decipher.setAAD(Buffer.from(JSON.stringify(envelope.manifest)));decipher.setAuthTag(Buffer.from(envelope.tag,'base64'));
+  const bytes=Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext,'base64')),decipher.final()]);if(digest(bytes)!==envelope.manifest.sha256)throw new Error('Backup digest mismatch');
+  await writeFile(output,bytes,{mode:0o600,flag:'wx'});
+  return envelope.manifest.schema_version;
+}
 export async function restoreBackup(file:string,key:Buffer,target:string,options:{invalidateClients?:boolean;invalidateSessions?:boolean}={}) {
   const destination=resolve(target);await mkdir(destination,{recursive:true,mode:0o700});
   if((await lstat(destination)).isSymbolicLink())throw new Error('Symlink restore target rejected');
   return withOperationLock(destination,true,async()=>{
     if((await readdir(destination)).some(name=>!['operations-lease.sqlite','runtime-lease.sqlite'].includes(name)))throw new Error('Restore requires an empty directory');
-    const envelope=JSON.parse(await readFile(file,'utf8'));
-    if(envelope.manifest?.format!==BACKUP_FORMAT||!Number.isInteger(envelope.manifest.schema_version)||envelope.manifest.schema_version<1||envelope.manifest.schema_version>SCHEMA_VERSION)throw new Error('Unsupported backup format/schema');
-    const decipher=createDecipheriv('aes-256-gcm',backupKey(key,Buffer.from(envelope.salt,'base64')),Buffer.from(envelope.iv,'base64'));
-    decipher.setAAD(Buffer.from(JSON.stringify(envelope.manifest)));decipher.setAuthTag(Buffer.from(envelope.tag,'base64'));
-    const bytes=Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext,'base64')),decipher.final()]);if(digest(bytes)!==envelope.manifest.sha256)throw new Error('Backup digest mismatch');
     const scratch=join(destination,`.restore-${randomUUID()}`);
     try {
-      await writeFile(scratch,bytes,{mode:0o600,flag:'wx'});const db=validateDatabase(scratch);
+      const schemaVersion=await decryptBackup(file,key,scratch);const db=validateDatabase(scratch);
       let warnings:string[]=[];
       try {db.transaction(()=>{
         if(options.invalidateSessions!==false){db.prepare('DELETE FROM session').run();db.prepare('DELETE FROM oauth_state').run();}
-        if(envelope.manifest.schema_version>=7)db.prepare('DELETE FROM trusted_device').run();
-        if(options.invalidateClients){db.prepare("UPDATE client SET status='revoked'").run();if(envelope.manifest.schema_version>=3)db.prepare("UPDATE management_client SET status='revoked'").run();}
+        if(schemaVersion>=7)db.prepare('DELETE FROM trusted_device').run();
+        if(options.invalidateClients){db.prepare("UPDATE client SET status='revoked'").run();if(schemaVersion>=3)db.prepare("UPDATE management_client SET status='revoked'").run();}
       })();db.pragma('wal_checkpoint(TRUNCATE)');warnings=restoreWarnings(db);}finally{db.close();}
       const handle=await open(scratch,'r');try{await handle.sync();}finally{await handle.close();}
       await rename(scratch,join(destination,'hub.sqlite'));await syncDir(destination);
