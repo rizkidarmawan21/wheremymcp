@@ -10,15 +10,18 @@ spec:
   ingress:
     - from:
         - namespaceSelector:
-            {{- toYaml .Values.networkPolicy.ingressNamespaceSelector | nindent 12 }}
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.ingressNamespaceSelector | nindent 14 }}
       ports:
         - {protocol: TCP, port: 8080}
   egress:
     - to:
         - namespaceSelector:
-            {{- toYaml .Values.networkPolicy.dnsNamespaceSelector | nindent 12 }}
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.dnsNamespaceSelector | nindent 14 }}
           podSelector:
-            {{- toYaml .Values.networkPolicy.dnsPodSelector | nindent 12 }}
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.dnsPodSelector | nindent 14 }}
       ports:
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
