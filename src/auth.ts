@@ -131,7 +131,7 @@ export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:Owne
     const trusted=devices.has(request);
     if(!trusted)throttle.assertOpen(Date.now());
     const original=hub.db.prepare('SELECT * FROM owner WHERE id=1').get() as any;
-    const validPassword=original && await verifyPassword(hub,body.password);
+    const validPassword=original && await verifyPassword(hub,body.password,trusted);
     const owner=hub.db.prepare('SELECT * FROM owner WHERE id=1').get() as any;
     if(!validPassword || !owner || owner.password_hash!==original.password_hash) {throttle.fail(Date.now());if(trusted)devices.fail(request);hub.audit({action:'auth.login',outcome:'deny',detail:'invalid_credentials'});throw httpError(401,'Authentication failed');}
     if(!owner.mfa_enabled && (body.totp || body.recovery_code)) {hub.audit({action:'auth.login',outcome:'deny',detail:'mfa_off_with_factor'});return reply.code(401).send({error:'mfa_required',message:'MFA is disabled on this owner; remove the code fields and retry',mfa_required:true});}
@@ -204,8 +204,9 @@ export async function registerAuth(app:FastifyInstance,hub:Hub,requireOwner:Owne
 }
 
 let loginInFlight=0;
-async function verifyPassword(hub:Hub,password:string):Promise<boolean> {
-  if(loginInFlight>=2)throw httpError(429,'Authentication is busy');
+// A caller without a trusted device may hold one of the two slots, so a flood of unknown callers cannot refuse the owner's browser.
+async function verifyPassword(hub:Hub,password:string,trusted:boolean):Promise<boolean> {
+  if(loginInFlight>=(trusted?2:1))throw httpError(429,'Authentication is busy');
   loginInFlight++;
   try {const {verify}=await import('argon2');const row=hub.db.prepare('SELECT password_hash FROM owner').get() as any;return !!row && await verify(row.password_hash,password);}
   finally{loginInFlight--;}

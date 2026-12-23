@@ -371,3 +371,23 @@ test('backup creation, config import and backup download share the step-up attem
     }
   } finally { await app.close(); hub.close(); rmSync(dir,{recursive:true,force:true}); }
 });
+
+test('a flood of untrusted logins cannot hold both password slots and refuse the owner browser',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'hub-slots-'));const key=randomBytes(32);
+  const config=loadConfig({HUB_DATA_DIR:dir});writeFileSync(config.bootstrapTokenFile,'setup-test-token',{mode:0o600});writeFileSync(config.masterKeyFile,key,{mode:0o600});
+  const hub=new Hub(':memory:',key,config);const app=await createApp(hub);
+  const password='Correct-horse.battery/staple-2026';let seq=0;
+  const from=(address:string,url:string,payload:any,headers:any={})=>app.inject({method:'POST',url,payload,remoteAddress:address,headers:{host:'127.0.0.1:8080',...headers}});
+  try{
+    assert.equal((await from('10.6.9.1','/setup/claim',{setup_token:'setup-test-token',password})).statusCode,201);
+    const owner=await from('10.6.9.1','/auth/session',{password});assert.equal(owner.statusCode,200);
+    const device=/hub_device=([^;,]+)/.exec(String(owner.headers['set-cookie']))?.[1];assert.ok(device,'a successful login must leave a device cookie');
+    const wrong=()=>from(`10.6.0.${++seq}`,'/auth/session',{password:'Wrong-horse.battery/staple-2026'});
+    const flood=[wrong(),wrong(),wrong()];
+    await new Promise(resolve=>setTimeout(resolve,20));
+    const trusted=await from('10.6.9.2','/auth/session',{password},{cookie:`hub_device=${device}`});
+    const floodStatuses=(await Promise.all(flood)).map(response=>response.statusCode);
+    assert.ok(floodStatuses.includes(429),'untrusted logins beyond one in flight are refused');
+    assert.equal(trusted.statusCode,200,'the owner browser still gets a slot while untrusted logins hold one');
+  }finally{await app.close();hub.close();rmSync(dir,{recursive:true,force:true});}
+});
