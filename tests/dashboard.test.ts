@@ -307,7 +307,7 @@ test('owner uses skills, audit, backups, settings, security and logout through t
     await button('Download').click();
     const backup = await encrypted;
     assert.match(backup.suggestedFilename(), /\.umcp$/);
-    assert(JSON.parse(await readFile(await backup.path(), 'utf8')).ciphertext);
+    assert.equal((await readFile(await backup.path())).subarray(0, 8).toString('latin1'), 'UMCPBK02');
     await closed();
     const imported = randomUUID();
     await page.getByRole('button', {name: 'Import', exact: true}).click();
