@@ -81,6 +81,7 @@ test('owner manages accounts, servers, tools, access and clients through the rea
     await page.getByText('Tool list refreshed.').waitFor();
     await menu('Local notes', 'Activate');
     await page.getByText('Local notes is active.').waitFor();
+    await page.getByRole('row').filter({hasText: 'Local notes'}).getByText('Active', {exact: true}).waitFor();
     await menu('Local notes', 'Disable');
     await confirm('Disable server');
     assert.equal(row('SELECT status FROM upstream WHERE id=?', server.id).status, 'disabled');
