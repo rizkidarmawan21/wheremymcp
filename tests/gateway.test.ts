@@ -346,3 +346,13 @@ test('a refresh that started in error state does not undo a disable made during 
  await f.api('POST',`/api/v1/upstreams/${upstream.id}/refresh`);
  assert.equal(f.db.prepare('SELECT status FROM upstream WHERE id=?').get(upstream.id)?.['status'],'disabled');
 });
+
+test('a tool approval carrying a fingerprint other than the stored one is refused, so an unseen version is not enabled',async t=>{
+ const f=await fixture(t);await f.add();
+ const tool=f.db.prepare('SELECT id,fingerprint FROM tool').get() as {id:string;fingerprint:string};
+ const stale=await f.app.inject({method:'POST',url:`/api/v1/tools/${tool.id}/approve`,headers:{'x-owner':'yes'},payload:{risk:'read',enabled:true,fingerprint:'0'.repeat(64)}});
+ assert.equal(stale.statusCode,409);assert.match(stale.body,/tool_changed_since_review/);
+ assert.equal(f.db.prepare('SELECT enabled FROM tool WHERE id=?').pluck().get(tool.id),0);
+ await f.api('POST',`/api/v1/tools/${tool.id}/approve`,{risk:'read',enabled:true,fingerprint:tool.fingerprint});
+ assert.equal(f.db.prepare('SELECT enabled FROM tool WHERE id=?').pluck().get(tool.id),1);
+});

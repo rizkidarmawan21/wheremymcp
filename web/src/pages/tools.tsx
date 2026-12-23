@@ -143,7 +143,7 @@ function Review({ tool, done }: { tool: Tool; done: () => Promise<void> }) {
   const changed = drifted(tool)
   const current = { description: tool.description, input_schema: tool.input_schema, annotations: tool.annotations }
   const save = async (enabled: boolean, risk: string) => {
-    await v1(`tools/${tool.id}/approve`, "POST", { risk, enabled })
+    await v1(`tools/${tool.id}/approve`, "POST", { risk, enabled, fingerprint: tool.fingerprint })
     close()
     toast.success(enabled ? `${tool.name} is enabled.` : `${tool.name} is off.`)
     await done()
