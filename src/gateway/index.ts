@@ -204,7 +204,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
      if(imported){hub.db.prepare("UPDATE tool SET risk='unreviewed',fingerprint='',approved_fingerprint=NULL,enabled=0 WHERE id=?").run(old.id);hub.db.prepare('DELETE FROM profile_grant WHERE tool_id=?').run(old.id);}
      else hub.db.prepare('UPDATE tool SET enabled=0,approved_fingerprint=NULL WHERE id=?').run(old.id);
     }
-    hub.setSetting('import_requires_refresh:'+u.id,'false');hub.setSetting('import_pending:'+u.id,'false');breakers.delete(u.id);if(u.status==='error')hub.db.prepare("UPDATE upstream SET status='pending_review' WHERE id=?").run(u.id);
+    hub.setSetting('import_requires_refresh:'+u.id,'false');hub.setSetting('import_pending:'+u.id,'false');breakers.delete(u.id);if(u.status==='error')hub.db.prepare("UPDATE upstream SET status='pending_review' WHERE id=? AND status='error'").run(u.id);
    })();audit('upstream.refresh',u.id);return {tools_count:tools.length,names:tools.map(tool=>tool.name)};
   }catch(error){const status=(error as {statusCode?:number}).statusCode;
    // An outage or rejected account must not take a working server out of service; bad metadata still does.

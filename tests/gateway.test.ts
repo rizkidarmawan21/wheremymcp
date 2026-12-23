@@ -338,3 +338,11 @@ test('gateway tool names are readable, bounded, unique and never shadow manageme
  assert.match(name('1','Docs','x'.repeat(128)),/_[a-f0-9]{6}$/);assert.equal(name('1','日本','search'),'server__search');
  assert.ok(!name('1','WhereMyMCP manage','x').startsWith('wheremymcp_manage_'));
 });
+
+test('a refresh that started in error state does not undo a disable made during its discovery',async t=>{
+ const f=await fixture(t);const upstream=await f.add();
+ f.db.prepare("UPDATE upstream SET status='error' WHERE id=?").run(upstream.id);
+ f.beforeNextList(()=>{f.db.prepare("UPDATE upstream SET status='disabled' WHERE id=?").run(upstream.id);});
+ await f.api('POST',`/api/v1/upstreams/${upstream.id}/refresh`);
+ assert.equal(f.db.prepare('SELECT status FROM upstream WHERE id=?').get(upstream.id)?.['status'],'disabled');
+});
