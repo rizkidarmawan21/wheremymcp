@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | Node | Node.js 22.19.0+ TypeScript app and CLI | Local Node 22 tests; other runtimes require a fresh run |
 | SQLite | Single writer, WAL, online backup, schema 5 | Backup/restore negative tests; network filesystems unsupported |
-| Backup format | `.umcp` JSON envelope version 1, AES-256-GCM | Whole-file canary absence, wrong key and tampered-manifest rejection |
+| Backup format | `.umcp` streamed container, format 2: magic `UMCPBK02`, JSON header (manifest, salt, IV) as AAD, AES-256-GCM ciphertext, 16-byte tag. Format 1 JSON envelopes still restore. Earlier releases, including 5a8774e, cannot restore format 2 files | Whole-file canary absence, wrong key, header and ciphertext tamper rejection, format 1 restore |
 | Restore | Empty directory only; sessions revoked by default; optional client revocation | Local fresh-directory drill; operator must retain matching key |
 | Config portability | Format 2; owner step-up; atomic metadata import; no credentials/client tokens | Roundtrip, collision rollback, unsafe URL/native binding/account-risk tests; reauthorization and fresh review required |
 | Backup download | Owner + password/MFA step-up; encrypted binary stream | File equality and auth/path/symlink negative tests |

@@ -27,7 +27,7 @@ The application image is now `wheremymcp:local`. The Helm chart lives at `deploy
 
 - Existing client bearer tokens keep working. The opaque `umcp_` prefix remains supported and issuance retains the same format.
 - Vault key derivation, key verification markers and encrypted backup key derivation retain their original identifiers. Existing ciphertext does not need to be rewritten.
-- Encrypted backup files retain the `.umcp` extension and existing file format.
+- Encrypted backup files retain the `.umcp` extension. New backups use the streamed format 2 (magic `UMCPBK02`); format 1 JSON backups still restore. Earlier releases, including 5a8774e, cannot restore format 2 files, so upgrade the restoring instance first.
 - Skill sync retains `.unifymcp-backups` and recovery file naming for compatibility with existing plans and files.
 - Existing TOTP secrets and recovery codes retain their values. New authenticator enrollments display WhereMyMCP; issuer display text does not change the TOTP algorithm.
 - The dashboard reads the previous `unifymcp-theme` preference as a fallback and writes future selections to `wheremymcp-theme`.
