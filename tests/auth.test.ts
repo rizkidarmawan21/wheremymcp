@@ -348,3 +348,26 @@ test('a password change cannot overwrite a newer password that committed while i
     assert.equal(await verify(stored.password_hash,rival),true,'the newer password must survive');
   } finally { await app.close(); hub.close(); rmSync(dir,{recursive:true,force:true}); }
 });
+
+test('backup creation, config import and backup download share the step-up attempt limit',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'hub-stepup-limit-')); const key=randomBytes(32);
+  const config=loadConfig({HUB_DATA_DIR:dir}); writeFileSync(config.bootstrapTokenFile,'setup-test-token',{mode:0o600}); writeFileSync(config.masterKeyFile,key,{mode:0o600});
+  const hub=new Hub(':memory:',key,config); const app=await createApp(hub); const host='127.0.0.1:8080';
+  const password='Correct-horse.battery/staple-2026';
+  try {
+    await app.inject({method:'POST',url:'/setup/claim',headers:{host},payload:{setup_token:'setup-test-token',password}});
+    const login=await app.inject({method:'POST',url:'/auth/session',headers:{host},payload:{password}});
+    const cookie=String(login.headers['set-cookie']).split(';')[0]!; const csrf=login.json().csrf_token;
+    const guess=(method:'POST'|'PATCH',url:string,payload:any)=>app.inject({method,url,headers:{host,cookie,'x-csrf-token':csrf},payload});
+    for(const [url,payload] of [
+      ['/api/v1/backup/create',{password:'Wrong-horse.battery/staple-2026'}],
+      ['/api/v1/config/import',{password:'Wrong-horse.battery/staple-2026',config:{}}],
+      ['/api/v1/backups/backup-missing.umcp/download',{password:'Wrong-horse.battery/staple-2026'}],
+    ] as const){
+      const statuses:number[]=[];
+      for(let i=0;i<9;i++)statuses.push((await guess('POST',url,payload)).statusCode);
+      assert.deepEqual(statuses.slice(0,8),Array(8).fill(403),url);
+      assert.equal(statuses[8],429,`${url} must refuse the ninth guess in a minute`);
+    }
+  } finally { await app.close(); hub.close(); rmSync(dir,{recursive:true,force:true}); }
+});

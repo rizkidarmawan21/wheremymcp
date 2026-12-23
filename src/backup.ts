@@ -209,18 +209,20 @@ export function importConfig(hub:Hub,input:unknown) {
   })();
   return {imported,reauthorization_required:true,review_required:true,default_profiles_demoted:demoted};
 }
+// Password and MFA guesses: same per-address limit as the other step-up routes.
+const stepUpLimit={rateLimit:{max:8,timeWindow:'1 minute'}};
 const stepUpSchema=z.object({password:z.string().min(1).max(1024),totp:z.string().max(10).optional()}).strict();
 
 export async function registerOperations(app:FastifyInstance,hub:Hub,requireOwner:preHandlerHookHandler) {
   app.get('/api/v1/backups',{preHandler:requireOwner},async()=>{const dir=join(hub.config.dataDir,'backups');let names:string[]=[];try{names=await readdir(dir);}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}return {backups:await Promise.all(names.filter(n=>/^backup-[\w-]+\.umcp$/.test(n)).map(async name=>{const s=await stat(join(dir,name));return {name,size:s.size,created_at:s.mtimeMs};}))};});
-  app.post('/api/v1/backup/create',{preHandler:requireOwner},async(req,reply)=>{const body=req.body as {password?:string;totp?:string};if(!body?.password||!await hub.verifyStepUp(body.password,body.totp))return reply.code(403).send({error:'step_up_required',message:'Password and MFA verification required',request_id:req.id});return createEncryptedBackup(hub);});
+  app.post('/api/v1/backup/create',{preHandler:requireOwner,config:stepUpLimit},async(req,reply)=>{const body=req.body as {password?:string;totp?:string};if(!body?.password||!await hub.verifyStepUp(body.password,body.totp))return reply.code(403).send({error:'step_up_required',message:'Password and MFA verification required',request_id:req.id});return createEncryptedBackup(hub);});
   app.get('/api/v1/config/export',{preHandler:requireOwner},async()=>exportConfig(hub));
-  app.post('/api/v1/config/import',{preHandler:requireOwner},async(req,reply)=>{
+  app.post('/api/v1/config/import',{preHandler:requireOwner,config:stepUpLimit},async(req,reply)=>{
     const body=z.object({password:z.string().min(1).max(1024),totp:z.string().max(10).optional(),config:z.unknown()}).strict().parse(req.body);
     if(!await hub.verifyStepUp(body.password,body.totp))return reply.code(403).send({error:'step_up_required',message:'Password and MFA verification required',request_id:req.id});
     return withOperationLock(hub.config.dataDir,false,async()=>importConfig(hub,body.config));
   });
-  app.post<{Params:{name:string}}>('/api/v1/backups/:name/download',{preHandler:requireOwner},async(req,reply)=>{
+  app.post<{Params:{name:string}}>('/api/v1/backups/:name/download',{preHandler:requireOwner,config:stepUpLimit},async(req,reply)=>{
     const body=stepUpSchema.parse(req.body);
     if(!await hub.verifyStepUp(body.password,body.totp))return reply.code(403).send({error:'step_up_required',message:'Password and MFA verification required',request_id:req.id});
     const name=req.params.name;if(!/^backup-[\w-]+\.umcp$/.test(name))return reply.code(404).send({error:'not_found',message:'Backup not found',request_id:req.id});
