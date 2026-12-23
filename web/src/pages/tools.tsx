@@ -99,10 +99,10 @@ export function ToolsPage() {
                       {matching.slice(0, visible).map((tool) => (
                         <TableRow key={tool.id}>
                           <TableCell className="max-w-44 sm:max-w-96">
-                            <p className="truncate font-medium">{tool.name}</p>
-                            <p className="truncate text-xs text-muted-foreground">{summarize(tool.description)}</p>
+                            <p className="truncate font-medium">{showHidden(tool.name)}</p>
+                            <p className="truncate text-xs text-muted-foreground">{showHidden(summarize(tool.description))}</p>
                           </TableCell>
-                          <TableCell className="hidden md:table-cell">{tool.upstream_name}</TableCell>
+                          <TableCell className="hidden md:table-cell">{showHidden(tool.upstream_name)}</TableCell>
                           <TableCell className="hidden sm:table-cell">{riskLabels[tool.risk]}</TableCell>
                           <TableCell>
                             <ToolStatus tool={tool} />

@@ -4,7 +4,7 @@ import { toast } from "sonner"
 
 import { useDialogs } from "@/components/dialogs"
 import { Form, type FieldSpec } from "@/components/form"
-import { ActionButton, EmptyState, Load, PageHeader, ReloadButton } from "@/components/page"
+import { ActionButton, EmptyState, Load, PageHeader, ReloadButton, showHidden } from "@/components/page"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -203,7 +203,7 @@ function Access({ profile, grants, tools, done }: { profile: Profile; grants: Gr
               />
               <details className="group min-w-0 flex-1" open={!!words || servers.length === 1 || undefined}>
                 <summary className="flex cursor-pointer list-none items-center gap-2 rounded-sm py-0.5 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
-                  <span className="truncate font-medium">{server.upstream_name}</span>
+                  <span className="truncate font-medium">{showHidden(server.upstream_name)}</span>
                   <span className="ml-auto shrink-0 text-muted-foreground tabular-nums">
                     {count} of {all.length}
                   </span>
@@ -217,8 +217,8 @@ function Access({ profile, grants, tools, done }: { profile: Profile; grants: Gr
                         <label className="flex items-start gap-3 rounded-md px-2 py-1.5 has-enabled:cursor-pointer has-enabled:hover:bg-muted/60">
                           <Checkbox className="mt-0.5" disabled={disabled} checked={selected.has(tool.id)} onCheckedChange={(checked) => toggle([tool], checked === true)} />
                           <span className="min-w-0 flex-1">
-                            <span className="block font-medium wrap-anywhere">{tool.name}</span>
-                            <span className="block text-xs text-muted-foreground">{disabled ? "Not enabled yet." : summarize(tool.description)}</span>
+                            <span className="block font-medium wrap-anywhere">{showHidden(tool.name)}</span>
+                            <span className="block text-xs text-muted-foreground">{disabled ? "Not enabled yet." : showHidden(summarize(tool.description))}</span>
                           </span>
                           <Badge variant="outline">{riskLabels[tool.risk]}</Badge>
                         </label>
