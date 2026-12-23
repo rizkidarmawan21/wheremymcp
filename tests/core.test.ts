@@ -154,18 +154,28 @@ test('v1 upgrade snapshots existing data, preserves valid grants and indexes his
   } finally {hub?.close();rmSync(dir,{recursive:true,force:true});}
 });
 
-test('audit pruning keeps each principal\'s newest rows, so a flood cannot evict the owner', () => {
+test('audit pruning caps owner and system separately and bounds all other principals together',()=>{
   const dir = mkdtempSync(join(tmpdir(), 'hub-core-'));
   const config = loadConfig({ HUB_DATA_DIR: dir });
   const hub = new Hub(':memory:', randomBytes(32), config);
   try {
     const now = Date.now();
-    hub.db.prepare('INSERT INTO audit_event(id,ts,principal,action,resource,outcome,detail) VALUES(?,?,?,?,?,?,?)').run('owner-login', now - 600_000, 'owner', 'auth.login', '', 'ok', '');
     const insert = hub.db.prepare('INSERT INTO audit_event(id,ts,principal,action,resource,outcome,detail) VALUES(?,?,?,?,?,?,?)');
-    hub.db.transaction(() => { for (let i = 0; i < 100_001; i++) insert.run(`flood-${i}`, now - i, 'client-flood', 'tool.call', 'tool', 'deny', ''); })();
+    const count = (sql: string) => hub.db.prepare(sql).pluck().get() as number;
+    hub.db.transaction(() => {
+      insert.run('owner-login', now - 600_000, 'owner', 'auth.login', '', 'ok', '');
+      insert.run('system-event', now - 600_000, 'system', 'setup.claim', '', 'ok', '');
+      // Many distinct client principals: together they exceed the shared cap and must be trimmed to it.
+      for (let c = 0; c < 1000; c++) for (let i = 0; i < 110; i++) insert.run(`client-${c}-${i}`, now - c * 200 - i, `client-${c}`, 'tool.call', 'tool', 'deny', '');
+      // Owner events beyond the owner cap are trimmed, the oldest first.
+      for (let i = 0; i < 10_010; i++) insert.run(`owner-${i}`, now - 1000 - i, 'owner', 'auth.login', '', 'ok', '');
+    })();
     hub.prune();
-    assert.equal(hub.db.prepare("SELECT count(*) FROM audit_event WHERE principal='client-flood'").pluck().get(), 100_000);
-    assert.equal(hub.db.prepare("SELECT count(*) FROM audit_event WHERE id='owner-login'").pluck().get(), 1);
-    assert.equal(hub.db.prepare("SELECT count(*) FROM audit_event WHERE principal='client-flood' AND id='flood-100000'").pluck().get(), 0);
+    assert.equal(count("SELECT count(*) FROM audit_event WHERE principal LIKE 'client-%'"), 100_000);
+    assert.equal(count("SELECT count(*) FROM audit_event WHERE principal='owner'"), 10_000);
+    assert.equal(count("SELECT count(*) FROM audit_event WHERE id='owner-login'"), 0, 'the oldest owner row is trimmed by the owner cap');
+    assert.equal(count("SELECT count(*) FROM audit_event WHERE id='system-event'"), 1, 'system events survive a client flood');
+    assert.equal(count("SELECT count(*) FROM audit_event WHERE principal='client-0' AND id='client-0-0'"), 1, 'the newest client row survives');
+    assert.equal(count("SELECT count(*) FROM audit_event"), 110_001, 'total is owner cap + system + shared cap');
   } finally {hub?.close();rmSync(dir,{recursive:true,force:true});}
 });
