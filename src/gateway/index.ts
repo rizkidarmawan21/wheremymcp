@@ -166,7 +166,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   try{try{await client.connect(transport,{signal,timeout:u.timeout_ms});}catch(error){const status=(error as {status?:number;statusCode?:number}).status??(error as {statusCode?:number}).statusCode;if(status===401||status===403)fail('upstream_auth_required',403);throw Object.assign(new Error('upstream_connect_failure'),{upstream_id:u.id});}return await work(client,[auth.secret]);}finally{await client.close().catch(()=>{});}
  }
  async function refresh(u:Upstream,req:FastifyRequest):Promise<{tools_count:number;names:string[]}>{
-  const release=lock(u);const signal=AbortSignal.timeout(isStdio(u.url)?startTimeout+u.timeout_ms:u.timeout_ms);try{
+  const release=lock(u);const signal=AbortSignal.timeout(isStdio(u.url)?startTimeout+u.timeout_ms:u.timeout_ms);let authorityLost=false;try{
    const native=(hub as NativeHub);
    const {tools,version}=u.url.startsWith('native://')?{tools:await cancellable(native.nativeTools!(u.connection_id!),signal),version:{name:'unifymcp-native',version:'1'}}:await connected(u,signal,async client=>{
     const tools:Tool[]=[];let cursor:string|undefined;const cursors=new Set<string>();
@@ -189,6 +189,8 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
    const current=getUpstream(u.id);
    if(!sameBinding(current,u))fail('upstream_changed_during_discovery',409);
    hub.db.transaction(()=>{
+    // A delegated caller whose manager was revoked during discovery must not write anything.
+    try{assertDelegation(hub,req);}catch(error){authorityLost=true;throw error;}
     const existing=hub.db.prepare('SELECT * FROM tool WHERE upstream_id=?').all(u.id) as ToolRow[];
     // An imported file supplies metadata and risk that the owner never reviewed against the live server.
     const imported=hub.setting('import_pending:'+u.id)==='true';
@@ -206,7 +208,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
     }
     hub.setSetting('import_requires_refresh:'+u.id,'false');hub.setSetting('import_pending:'+u.id,'false');breakers.delete(u.id);if(u.status==='error')hub.db.prepare("UPDATE upstream SET status='pending_review' WHERE id=? AND status='error'").run(u.id);
    })();audit('upstream.refresh',u.id);return {tools_count:tools.length,names:tools.map(tool=>tool.name)};
-  }catch(error){const status=(error as {statusCode?:number}).statusCode;
+  }catch(error){if(authorityLost)throw error;const status=(error as {statusCode?:number}).statusCode;
    // An outage or rejected account must not take a working server out of service; bad metadata still does.
    const outage=status===undefined||status===401||status===403;
    hub.db.prepare("UPDATE upstream SET status='error' WHERE id=? AND status!='disabled' AND NOT(? AND status='active')").run(u.id,outage?1:0);if(status===401||status===403){audit('upstream.refresh',u.id,'failure','authentication_required');fail('upstream_auth_required',403);}audit('upstream.refresh',u.id,'failure','discovery_failed');if(error instanceof StartError)throw Object.assign(new Error(error.message),{statusCode:502,detail:isDelegated(req)?undefined:error.detail});fail('upstream_discovery_failed',502);}finally{release();}

@@ -274,3 +274,17 @@ test('a delegated server create or update that loses its manager before the writ
  assert.equal(updated.isError,true,JSON.stringify(updated));
  assert.equal(f.hub.db.prepare('SELECT url FROM upstream WHERE id=?').get(server.id)?.['url'],'https://8.8.8.8/mcp');
 });
+
+test('a delegated server refresh whose manager is revoked during discovery writes no tools and keeps the server status',async t=>{
+ const f=await fixture(t);let issued:any,revokeOnList=false;
+ const upstream=await managedUpstream(t,()=>{if(!revokeOnList)return;revokeOnList=false;f.hub.db.prepare("UPDATE management_client SET status='revoked' WHERE id=?").run(issued.client.id);});
+ const port=(upstream.address() as any).port;
+ issued=await f.issue(['write']);const manager=await f.connect(issued.token);
+ const server=(await f.owner('POST','/api/v1/upstreams',{name:'Refresh revoke MCP',url:`http://127.0.0.1:${port}/mcp`,allowed_private_ips:['127.0.0.1']})).json().upstream;
+ const statusBefore=f.hub.db.prepare('SELECT status FROM upstream WHERE id=?').get(server.id)?.['status'];
+ revokeOnList=true;
+ const result=await manager.callTool({name:'server_refresh',arguments:{id:server.id}});
+ assert.equal(result.isError,true,JSON.stringify(result));
+ assert.equal(f.hub.db.prepare('SELECT COUNT(*) AS n FROM tool WHERE upstream_id=?').get(server.id)?.['n'],0);
+ assert.equal(f.hub.db.prepare('SELECT status FROM upstream WHERE id=?').get(server.id)?.['status'],statusBefore,'a refused manager does not mark the server in error');
+});
