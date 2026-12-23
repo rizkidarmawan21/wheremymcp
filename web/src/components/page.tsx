@@ -140,13 +140,22 @@ export function CopyButton({ text, label = "Copy", ...props }: { text: string; l
   )
 }
 
+// Hidden and direction-control characters, except tab and line breaks. Review screens show them as escapes.
+const hiddenCharacters = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\p{Cf}]/gu
+export const showHidden = (text: string) => text.replace(hiddenCharacters, (character) => `\\u{${character.codePointAt(0)!.toString(16).toUpperCase()}}`)
+export function HiddenNotice({ text }: { text: string }) {
+  if (text.search(hiddenCharacters) === -1) return null
+  return <p className="text-sm text-warning">This text has hidden or direction-control characters, shown as escapes. Read what it says before you approve it.</p>
+}
+
 export function Code({ value, copy, className }: { value: unknown; copy?: string; className?: string }) {
   const text = typeof value === "string" ? value : JSON.stringify(value, null, 2)
   return (
     <div className={cn("space-y-2", className)}>
       <pre tabIndex={0} className="max-h-80 overflow-auto rounded-lg border bg-muted/50 p-3 font-mono text-xs/relaxed wrap-anywhere whitespace-pre-wrap outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
-        {text}
+        {showHidden(text)}
       </pre>
+      <HiddenNotice text={text} />
       {copy && <CopyButton text={text} label={copy} />}
     </div>
   )

@@ -4,7 +4,7 @@ import { toast } from "sonner"
 
 import { useDialogs } from "@/components/dialogs"
 import { Form } from "@/components/form"
-import { Code, Details, EmptyState, Load, PageHeader, ReloadButton, Status } from "@/components/page"
+import { Code, Details, EmptyState, HiddenNotice, Load, PageHeader, ReloadButton, Status, showHidden } from "@/components/page"
 import { Button } from "@/components/ui/button"
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
@@ -150,7 +150,8 @@ function Review({ tool, done }: { tool: Tool; done: () => Promise<void> }) {
   }
   return (
     <div className="space-y-5">
-      <p className="wrap-anywhere whitespace-pre-line">{tool.description || "No description supplied."}</p>
+      <p className="wrap-anywhere whitespace-pre-line">{showHidden(tool.description) || "No description supplied."}</p>
+      <HiddenNotice text={tool.description} />
       {changed && (
         <div className="space-y-3 rounded-lg border border-warning/40 p-3">
           <p className="font-medium">This tool changed after you enabled it</p>
