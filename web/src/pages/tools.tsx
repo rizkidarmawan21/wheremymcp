@@ -112,7 +112,7 @@ export function ToolsPage() {
                               size="sm"
                               variant="outline"
                               aria-label={`Review ${tool.name}`}
-                              onClick={() => open({ title: tool.name, description: tool.upstream_name, wide: true, body: <Review tool={tool} done={query.reload} /> })}
+                              onClick={() => open({ title: showHidden(tool.name), description: showHidden(tool.upstream_name), wide: true, body: <Review tool={tool} done={query.reload} /> })}
                             >
                               Review
                             </Button>
