@@ -65,7 +65,9 @@ function validateDatabase(path:string) {
 // Restore puts back the owner factors and provider credentials as they were at backup time; later changes are not undone.
 function restoreWarnings(db:ReturnType<typeof validateDatabase>):string[] {
   const warnings:string[]=[];
-  if(db.prepare('SELECT count(*) FROM owner').pluck().get())warnings.push('The owner password, two-step login secret and recovery codes are back at their backup values. Change the password, set up two-step login again and create new recovery codes before relying on this instance.');
+  const owner=db.prepare('SELECT mfa_enabled FROM owner').get() as {mfa_enabled:number}|undefined;
+  if(owner)warnings.push('The owner password and recovery codes are back at their backup values, including any used or replaced ones. Change the password before relying on this instance.');
+  if(owner?.mfa_enabled)warnings.push('Two-step login is back on with the backup\'s authenticator. Turning it off is refused in public mode, so run the restored instance in private mode for that step, then set two-step login up again. Steps: docs/install/backup-restore.md.');
   if(db.prepare('SELECT count(*) FROM connection WHERE credential IS NOT NULL').pluck().get())warnings.push('Provider connections are back with the credentials stored in the backup. Revoke any key or account that was revoked after the backup, at the provider and in the dashboard, before use.');
   return warnings;
 }

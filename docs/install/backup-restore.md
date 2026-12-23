@@ -32,7 +32,15 @@ Wrong keys, tampered manifests/ciphertext, unsupported schemas, corrupt SQLite, 
 
 Owner sessions and in-flight OAuth states are invalidated by default. Restore also forgets every trusted browser, so the owner logs in again on each one. `--invalidate-clients` also revokes all existing ordinary agent and management tokens; issue new tokens after recovery. `--keep-sessions` explicitly preserves sessions and OAuth state and is discouraged for incident recovery. An installation with a claimed owner stays claimed; restore never creates a new bootstrap path.
 
-Restore also puts back the owner password, two-step login secret and recovery codes, and every stored provider credential, exactly as they were when the backup was made. Anything retired or revoked after that backup works again. The restore result lists this in `warnings`. After recovery, change the owner password, set up two-step login again, create new recovery codes, and revoke again any provider key or account that was revoked after the backup.
+Restore also puts back the owner password, two-step login secret and recovery codes, and every stored provider credential, exactly as they were when the backup was made. Anything retired or revoked after that backup works again. The restore result lists this in `warnings`. After recovery:
+
+1. Log in with the owner password and a code from the restored authenticator. A recovery code logs in but cannot approve the steps below.
+2. If two-step login was on at backup time, turn it off in private mode: public mode refuses `POST /auth/mfa/disable` with 403, so start the restored instance without `HUB_PUBLIC_MODE=true`. Turning it off needs the password and a current code from the restored authenticator, and it deletes all recovery codes.
+3. Change the owner password. Once two-step login is off, this needs only the password.
+4. Set two-step login up again with `POST /auth/mfa/setup` (password), then enable it with `POST /auth/mfa/enable` (password and a code from the new authenticator). Enable returns new recovery codes; store them. Setup and enable are not refused in public mode, so you can restore public mode afterwards.
+5. Revoke again any provider key or account that was revoked after the backup.
+
+If the restored authenticator is lost, step 2 cannot be completed: no dashboard or CLI path resets two-step login, and setup is closed once an owner exists. Choose a backup whose authenticator you still have.
 
 Point `HUB_DATA_DIR` at the restored directory and `HUB_MASTER_KEY_FILE` at its matching key. Start one process, log in using the existing owner, verify a connection and approved tool call, and confirm invalidated clients fail. Never restore over a running process or overwrite an existing state directory.
 
