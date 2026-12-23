@@ -8,7 +8,7 @@ import safeRegex from 'safe-regex2';
 import {z} from 'zod';
 import type {Hub} from '../core.js';
 import {safeFetch,validateTarget} from './network.js';
-import {listManagementTools,callManagementTool,isManagementTool,isDelegated,verifyOwnerStepUp} from '../management.js';
+import {listManagementTools,callManagementTool,isManagementTool,isDelegated,verifyOwnerStepUp,assertDelegation} from '../management.js';
 import {isStdio,launchSchema,launchSecrets,ProcessPool,StartError,startTimeout,type Launch} from './stdio.js';
 import {gatewayToolName} from '../names.js';
 export {safeFetch,validateTarget} from './network.js';
@@ -229,6 +229,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   try{await validateTarget(b.url as string,allowed);}catch{fail('invalid_or_blocked_target');}
   if(b.connection_id!=null&&(typeof b.connection_id!=='string'||!hub.db.prepare("SELECT id FROM connection WHERE id=? AND status IN ('active','connected')").get(b.connection_id)))fail('invalid_connection');
   if(b.connection_id!=null&&isDelegated(req))assertPinnedOrigin(b.connection_id as string,b.url as string);
+  assertDelegation(hub,req);
   hub.db.prepare('INSERT INTO upstream(id,name,url,connection_id,status,allowed_private_ips,timeout_ms,created_at) VALUES(?,?,?,?,?,?,?,?)').run(id,b.name.trim(),b.url,b.connection_id??null,'pending_review',JSON.stringify(allowed),timeout,Date.now());audit('upstream.create',id);if(allowed.length)audit('upstream.private_exception',id,'success','exact_ip_allowlist');return {upstream:publicUpstream(getUpstream(id),req)};
  });
  app.post('/api/v1/upstreams/:id/refresh',{preHandler:requireOwner},async req=>({tools_count:(await refresh(getUpstream(identifier(req)),req)).tools_count}));
@@ -240,6 +241,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   if(!discovery.names.length)fail('no_current_tools_discovered',409);
   const names=new Set(discovery.names),riskCounts={read:0,write:0,delete:0};let approved=0;
   hub.db.transaction(()=>{
+   assertDelegation(hub,req);
    const current=getUpstream(original.id);
    if(!sameBinding(current,original)||(current.status!==original.status&&!(original.status==='error'&&current.status==='pending_review')))fail('upstream_changed_during_review',409);
    const tools=hub.db.prepare('SELECT * FROM tool WHERE upstream_id=?').all(original.id) as ToolRow[];
@@ -282,6 +284,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   // Trust covers one endpoint and account, or one command; a new one starts with approvals again.
   const policy=b.write_policy??(rebound?'approve':u.write_policy);
   const status=rebound||allowedChanged?'registered':getUpstream(u.id).status;
+  assertDelegation(hub,req);
   hub.db.prepare('UPDATE upstream SET name=?,url=?,connection_id=?,status=?,allowed_private_ips=?,timeout_ms=?,write_policy=? WHERE id=?').run(name,url,connectionId??null,status,JSON.stringify(allowed),timeout,policy,u.id);
   if(launchChanged){hub.db.prepare('UPDATE upstream SET launch=? WHERE id=?').run(launch,u.id);audit('upstream.command',u.id);}
   if(urlChanged||allowedChanged||launchChanged)hub.setSetting('import_requires_refresh:'+u.id,'true');

@@ -68,9 +68,9 @@ test('delegated management cannot lower a tool risk, bind a stored credential el
 });
 
 const value=(result:any)=>{assert.notEqual(result.isError,true,JSON.stringify(result));return JSON.parse(result.content[0].text);};
-async function managedUpstream(t:any){
+async function managedUpstream(t:any,onList?:()=>void){
  const {Server,createMcpHandler}=await import('@modelcontextprotocol/server');const {toNodeHandler}=await import('@modelcontextprotocol/node');
- const handler=createMcpHandler(()=>{const server=new Server({name:'managed-fixture',version:'1'},{capabilities:{tools:{}}});server.setRequestHandler('tools/list',()=>({tools:[{name:'read_project',description:'Read a project',inputSchema:{type:'object',properties:{}},annotations:{readOnlyHint:true}},{name:'write_project',description:'Write a project',inputSchema:{type:'object',properties:{}}}]}));server.setRequestHandler('tools/call',()=>({content:[{type:'text',text:'fixture-ok'}]}));return server;});
+ const handler=createMcpHandler(()=>{const server=new Server({name:'managed-fixture',version:'1'},{capabilities:{tools:{}}});server.setRequestHandler('tools/list',()=>{onList?.();return {tools:[{name:'read_project',description:'Read a project',inputSchema:{type:'object',properties:{}},annotations:{readOnlyHint:true}},{name:'write_project',description:'Write a project',inputSchema:{type:'object',properties:{}}}]};});server.setRequestHandler('tools/call',()=>({content:[{type:'text',text:'fixture-ok'}]}));return server;});
  const node=toNodeHandler(handler),upstream=createServer((req,res)=>{void node(req,res);});await new Promise<void>(resolve=>upstream.listen(0,'127.0.0.1',resolve));
  t.after(async()=>{await handler.close();upstream.closeAllConnections();await new Promise<void>(resolve=>upstream.close(()=>resolve()));});
  return upstream;
@@ -240,4 +240,37 @@ test('a delete-only manager cannot move clients to another profile; a write mana
  const writer=await f.connect((await f.issue(['write','delete'])).token);
  value(await writer.callTool({name:'profile_delete',arguments:{id:custom,replacement_profile_id:defaultProfile,confirm:true}}));
  assert.equal(f.hub.db.prepare('SELECT profile_id FROM client WHERE id=?').get(client.id)?.['profile_id'],defaultProfile);
+});
+
+test('a delegated auto-approve that finishes after its manager is revoked commits nothing',async t=>{
+ const f=await fixture(t);let issued:any,revokeOnList=false;
+ const upstream=await managedUpstream(t,()=>{if(!revokeOnList)return;revokeOnList=false;f.hub.db.prepare("UPDATE management_client SET status='revoked' WHERE id=?").run(issued.client.id);});
+ const port=(upstream.address() as any).port;
+ issued=await f.issue(['read','write']);const manager=await f.connect(issued.token);
+ const server=(await f.owner('POST','/api/v1/upstreams',{name:'Late revoke MCP',url:`http://127.0.0.1:${port}/mcp`,allowed_private_ips:['127.0.0.1']})).json().upstream;
+ revokeOnList=true;
+ const result=await manager.callTool({name:'server_auto_approve',arguments:{id:server.id,trust_server:true}});
+ assert.equal(result.isError,true,JSON.stringify(result));
+ assert.equal(f.hub.db.prepare('SELECT status FROM upstream WHERE id=?').get(server.id)?.['status'],'pending_review');
+ assert.equal(f.hub.db.prepare('SELECT COUNT(*) AS n FROM tool WHERE upstream_id=? AND approved_fingerprint IS NOT NULL').get(server.id)?.['n'],0);
+});
+
+test('a delegated server create or update that loses its manager before the write is refused',async t=>{
+ const f=await fixture(t),issued=await f.issue(['write']),manager=await f.connect(issued.token);
+ const revokeBefore=(statement:string)=>{ // Revokes the manager on the first statement starting with this text.
+  const prepare=f.hub.db.prepare;
+  f.hub.db.prepare=function(this:unknown,sql:string){if(sql.startsWith(statement)){f.hub.db.prepare=prepare;prepare.call(f.hub.db,"UPDATE management_client SET status='revoked' WHERE id=?").run(issued.client.id);}return prepare.call(this,sql);} as any;
+ };
+ // The revoke lands while the handler awaits target validation, which follows its first upstream query.
+ revokeBefore('SELECT COUNT(*) AS n FROM upstream');
+ const created=await manager.callTool({name:'server_create',arguments:{name:'Late create',url:'https://8.8.8.8/mcp'}});
+ assert.equal(created.isError,true,JSON.stringify(created));
+ assert.equal(f.hub.db.prepare("SELECT COUNT(*) AS n FROM upstream WHERE name='Late create'").get()?.['n'],0);
+ // The manager's token is revoked by the time the update writes, so the URL must stay as the owner set it.
+ f.hub.db.prepare("UPDATE management_client SET status='active' WHERE id=?").run(issued.client.id);
+ const server=(await f.owner('POST','/api/v1/upstreams',{name:'Move',url:'https://8.8.8.8/mcp'})).json().upstream;
+ revokeBefore('SELECT * FROM upstream WHERE id=?');
+ const updated=await manager.callTool({name:'server_update',arguments:{id:server.id,url:'https://8.9.9.9/mcp'}});
+ assert.equal(updated.isError,true,JSON.stringify(updated));
+ assert.equal(f.hub.db.prepare('SELECT url FROM upstream WHERE id=?').get(server.id)?.['url'],'https://8.8.8.8/mcp');
 });
