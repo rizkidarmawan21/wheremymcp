@@ -16,7 +16,7 @@ export interface FieldSpec {
   name: string
   label: string
   /** `list` splits on commas and lines; `lines` keeps each line exactly as typed. */
-  type?: "text" | "url" | "password" | "number" | "json" | "list" | "lines" | "select" | "checkbox" | "switch" | "datetime-local"
+  type?: "text" | "url" | "password" | "number" | "json" | "code" | "list" | "lines" | "select" | "checkbox" | "switch" | "datetime-local"
   hint?: ReactNode
   value?: unknown
   required?: boolean
@@ -32,6 +32,9 @@ export interface FieldSpec {
   /** Hides the field, and drops its value, until the form state matches. */
   when?: (values: Record<string, unknown>) => boolean
 }
+
+export const initialValues = (fields: FieldSpec[]): Record<string, unknown> =>
+  Object.fromEntries(fields.map((field) => [field.name, initial(field)]))
 
 const initial = (field: FieldSpec): unknown => {
   if (field.type === "checkbox" || field.type === "switch") return !!field.value
@@ -76,6 +79,7 @@ export function PasswordInput(props: React.ComponentProps<"input">) {
   )
 }
 
+/** `values` and `onChange` hand the state to the parent, which keeps input when the dialog changes its fields. */
 export function Form({
   fields,
   submit,
@@ -83,6 +87,8 @@ export function Form({
   onSubmit,
   children,
   footer,
+  values: given,
+  onChange,
 }: {
   fields: FieldSpec[]
   submit: string
@@ -90,15 +96,16 @@ export function Form({
   onSubmit: (values: any) => Promise<unknown>
   children?: (values: Record<string, unknown>) => ReactNode
   footer?: ReactNode
+  values?: Record<string, unknown>
+  onChange?: (name: string, value: unknown) => void
 }) {
   const prefix = useId()
-  const [values, setValues] = useState<Record<string, unknown>>(() =>
-    Object.fromEntries(fields.map((field) => [field.name, initial(field)]))
-  )
+  const [own, setOwn] = useState<Record<string, unknown>>(() => initialValues(fields))
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
+  const values = given ?? own
   const shown = fields.filter((field) => !field.when || field.when(values))
-  const set = (name: string, value: unknown) => setValues((previous) => ({ ...previous, [name]: value }))
+  const set = (name: string, value: unknown) => (onChange ? onChange(name, value) : setOwn((previous) => ({ ...previous, [name]: value })))
 
   async function handle(event: React.FormEvent) {
     event.preventDefault()
@@ -164,8 +171,8 @@ export function Form({
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
-              ) : field.type === "json" || field.type === "list" || field.type === "lines" ? (
-                <Textarea {...text} spellCheck={false} autoCapitalize="off" autoComplete="off" rows={field.type === "json" ? 5 : 2} className="max-h-72 font-mono" />
+              ) : field.type === "json" || field.type === "code" || field.type === "list" || field.type === "lines" ? (
+                <Textarea {...text} spellCheck={false} autoCapitalize="off" autoComplete="off" rows={field.type === "json" ? 5 : field.type === "code" ? 10 : 2} className="max-h-72 font-mono" />
               ) : field.type === "password" ? (
                 <PasswordInput
                   {...text}

@@ -3,14 +3,17 @@ import { MoreHorizontalIcon, PlusIcon, ServerIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { attempt, useDialogs } from "@/components/dialogs"
-import { Form, useOwnerFields, type FieldSpec } from "@/components/form"
+import { Form, initialValues, useOwnerFields, type FieldSpec } from "@/components/form"
 import { EmptyState, Load, PageHeader, ReloadButton, Status, type Tone } from "@/components/page"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { FieldError } from "@/components/ui/field"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { ApiError, useQuery, v1 } from "@/lib/api"
 import { plural } from "@/lib/format"
+import { draftOf, draftToJson, credentialArgs, parseServerJson, savedPlaceholder, type Draft } from "@/lib/server-json"
 import { serverAddress, serverReady, usable, type Connection, type Grant, type Profile, type Server, type Tool } from "@/lib/types"
 
 const states: Record<string, [Tone, string]> = {
@@ -79,6 +82,98 @@ function parseEnv(lines: string[], stored: string[] = []) {
 const isCommand = (values: Record<string, unknown>) => values.transport === "stdio"
 const launchChanged = ({ launch }: Server) => (values: Record<string, unknown>) =>
   !!launch && (values.command !== launch.command || values.args !== launch.args.join("\n") || values.env !== launch.env.join("\n"))
+
+/** The server fields that the JSON replaces. Account, timeout, trust and the owner fields stay in both modes. */
+const serverFields = ["transport", "command", "args", "env", "url"]
+const jsonFields = (fields: FieldSpec[]): FieldSpec[] => {
+  const name = fields.find((field) => field.name === "name")
+  return [
+    ...(name ? [{ ...name, required: false, hint: "Used only when the JSON has no name for the server." }] : []),
+    { name: "config", label: "Server JSON", type: "code", required: true, placeholder: '{\n  "mcpServers": {\n    "name": { "command": "npx", "args": ["-y", "package"] }\n  }\n}' },
+    ...fields.filter((field) => field.name !== "name" && !serverFields.includes(field.name)),
+  ]
+}
+
+/**
+ * The Form and JSON views of one server. Both keep their input when the mode changes; a JSON submit is read into the
+ * same data the Form submits, so the existing handlers do the rest.
+ */
+function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[]; submit: string; server?: Server; onSubmit: (data: any) => Promise<unknown> }) {
+  const [mode, setMode] = useState<"form" | "json">("form")
+  const [values, setValues] = useState<Record<string, unknown>>(() => initialValues([...fields, ...jsonFields(fields)]))
+  const [notice, setNotice] = useState("")
+  const stored = server?.launch?.env ?? []
+  const expect = server ? "stdio" : undefined
+  const parsed = mode === "json" ? parseServerJson(String(values.config ?? ""), { name: String(values.name ?? ""), stored, expect }) : undefined
+  // While the JSON is valid, its values drive the fields that depend on the server, such as the owner password.
+  const shownValues = mode === "json" && parsed?.ok ? { ...values, ...draftOf(parsed.spec) } : values
+  const stdio = !!expect || shownValues.transport === "stdio"
+  const args: string[] = mode === "json" ? (parsed?.ok ? parsed.spec.args ?? [] : []) : String(values.args ?? "").split("\n").filter((line) => line.trim())
+  const notes = [
+    ...(mode === "json" && parsed?.ok && parsed.ignored.length ? [`Ignored: ${parsed.ignored.join(", ")}. They are not sent.`] : []),
+    ...(mode === "json" && parsed?.ok && parsed.removed.length ? [`Saved variables left out are removed: ${parsed.removed.join(", ")}.`] : []),
+    ...(stdio && credentialArgs(args).length ? [`Argument ${credentialArgs(args).join(", ")} looks like a credential. Put it in Environment variables instead, so it stays out of the command line.`] : []),
+  ]
+  const configHint = server ? `Saved variables show as ${savedPlaceholder}. Leave that text in place to keep the saved value.` : "One server. Its settings are read from here when you submit."
+  const shownFields = mode === "json" ? jsonFields(fields).map((field) => (field.name === "config" ? { ...field, hint: configHint } : field)) : fields
+
+  const switchTo = (next: "form" | "json") => {
+    if (next === mode) return
+    setNotice("")
+    if (next === "json") {
+      const draft: Draft = {
+        name: String(values.name ?? ""),
+        transport: expect || values.transport === "stdio" ? "stdio" : "streamable_http",
+        command: String(values.command ?? ""),
+        args: String(values.args ?? ""),
+        env: String(values.env ?? ""),
+        url: String(values.url ?? ""),
+      }
+      setValues((previous) => ({ ...previous, config: draftToJson(draft) }))
+      setMode("json")
+      return
+    }
+    const text = String(values.config ?? "")
+    if (!text.trim()) return setMode("form")
+    const result = parseServerJson(text, { name: String(values.name ?? ""), stored, expect })
+    // Invalid JSON keeps the text and the mode; the message says what to fix.
+    if (!result.ok) return setNotice(result.error)
+    setValues((previous) => ({ ...previous, ...draftOf(result.spec), ...(result.spec.name ? { name: result.spec.name } : {}) }))
+    setMode("form")
+  }
+
+  async function submitForm(data: Record<string, unknown>) {
+    if (mode === "form") return onSubmit(data)
+    const { config, ...rest } = data
+    if (!String(config ?? "").trim()) throw new Error("Paste the server JSON first.")
+    const result = parseServerJson(String(config), { name: String(rest.name ?? ""), stored, expect })
+    if (!result.ok) throw new Error(result.error)
+    const { spec } = result
+    return onSubmit({ ...rest, name: spec.name, ...(spec.transport === "stdio" ? { command: spec.command, args: spec.args, env: spec.env } : { url: spec.url }) })
+  }
+
+  return (
+    <div className="space-y-4">
+      {!server || server.launch ? (
+        <ToggleGroup type="single" variant="outline" spacing={0} value={mode} onValueChange={(value) => value && switchTo(value as "form" | "json")} aria-label="Input format">
+          <ToggleGroupItem value="form" className="px-3">
+            Form
+          </ToggleGroupItem>
+          <ToggleGroupItem value="json" className="px-3">
+            JSON
+          </ToggleGroupItem>
+        </ToggleGroup>
+      ) : null}
+      {notice && <FieldError>{notice}</FieldError>}
+      {notes.map((note) => (
+        <p key={note} role="status" className="text-sm text-muted-foreground">
+          {note}
+        </p>
+      ))}
+      <Form submit={submit} fields={shownFields} values={shownValues} onChange={(name, value) => setValues((previous) => ({ ...previous, [name]: value }))} onSubmit={submitForm} />
+    </div>
+  )
+}
 
 export function ServersPage() {
   const { open, close, confirm } = useDialogs()
@@ -160,7 +255,7 @@ export function ServersPage() {
     open({
       title: "Add MCP server",
       body: (
-        <Form
+        <ServerForm
           submit="Add server"
           fields={[
             ...fields(),
@@ -233,8 +328,9 @@ export function ServersPage() {
         ? "A new command, argument or variable needs your password and pauses the server until you enable its tools again."
         : "A new URL, account or private address pauses the server until you enable its tools again.",
       body: (
-        <Form
+        <ServerForm
           submit="Save changes"
+          server={server}
           fields={[...fields(server), { ...writesField, value: server.write_policy === "allow" }]}
           onSubmit={async ({ allow_writes, ...data }) => {
             // Without a password field the launch did not change, and sending it would ask for one.

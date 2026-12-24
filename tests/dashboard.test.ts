@@ -628,3 +628,65 @@ test('untrusted metadata stays text, failures can be retried, and every page fit
     assert.deepEqual(app.problems, []);
   } finally { await app.stop(); }
 });
+
+test('owner adds a command server from pasted JSON, switches modes without losing input, and edits it without seeing its values', {timeout: 120_000}, async () => {
+  const app = await startDashboard([]);
+  const {page, hub, row, count, view, menu} = app;
+  const dialog = page.getByRole('dialog');
+  const button = (name: string) => dialog.getByRole('button', {name, exact: true});
+  const closed = () => dialog.waitFor({state: 'hidden'});
+  const script = fileURLToPath(new URL('./fixtures/stdio-server.mjs', import.meta.url));
+  const value = 'json-canary-value-123';
+  const launch = () => { const {id, launch} = row('SELECT id,launch FROM upstream'); return JSON.parse(hub.open(launch, `launch:${id}`)); };
+  const json = () => dialog.getByLabel('Server JSON', {exact: true});
+  const mode = (name: 'Form' | 'JSON') => dialog.getByRole('radio', {name, exact: true});
+  try {
+    await app.claim();
+    await view('servers');
+    await page.getByRole('button', {name: 'Add server'}).first().click();
+    await dialog.getByLabel('Name', {exact: true}).fill('Pasted');
+    await mode('JSON').click();
+    await json().fill('{"mcpServers":');
+    await button('Add server').click();
+    await dialog.getByRole('alert').filter({hasText: 'not valid'}).waitFor();
+    await mode('Form').click();
+    assert.equal(await json().count(), 1, 'An invalid paste keeps the JSON view');
+    assert.equal(await json().inputValue(), '{"mcpServers":');
+
+    await json().fill(JSON.stringify({mcpServers: {pasted: {command: process.execPath, args: [script], env: {API_TOKEN: value}, type: 'stdio'}}}));
+    await dialog.getByText('Ignored: type. They are not sent.').waitFor();
+    await mode('Form').click();
+    assert.equal(await dialog.getByLabel('Command', {exact: true}).inputValue(), process.execPath);
+    assert.equal(await dialog.getByLabel('Environment variables').inputValue(), `API_TOKEN=${value}`);
+    await mode('JSON').click();
+    assert.match(await json().inputValue(), new RegExp(value), 'Switching back keeps the input');
+
+    await json().fill('{"mcpServers":{"pasted":{"command":"node","env":{"A":"${secret:TOKEN}"}}}}');
+    await dialog.getByLabel('Owner password').fill('Wrong-password-123!');
+    await button('Add server').click();
+    await dialog.getByRole('alert').filter({hasText: 'Secret references'}).waitFor();
+    assert.equal(count('SELECT count(*) FROM upstream'), 0, 'A secret reference is refused, not stored');
+
+    await json().fill(JSON.stringify({mcpServers: {pasted: {command: process.execPath, args: [script], env: {API_TOKEN: value}}}}));
+    await dialog.getByLabel('Owner password').fill('Wrong-password-123!');
+    await button('Add server').click();
+    await dialog.getByRole('alert').filter({hasText: 'password'}).waitFor();
+    assert.equal(count('SELECT count(*) FROM upstream'), 0);
+    await dialog.getByLabel('Owner password').fill(password);
+    await button('Add server').click();
+    await closed();
+    await page.getByText('pasted added with 3 tools.').waitFor();
+    assert.deepEqual(launch(), {command: process.execPath, args: [script], env: {API_TOKEN: value}});
+    assert(!(await page.content()).includes(value));
+
+    await menu('pasted', 'Edit');
+    await mode('JSON').click();
+    const shown = await json().inputValue();
+    assert.match(shown, /"API_TOKEN": "<saved value>"/, 'A saved variable shows the placeholder');
+    assert.equal(shown.includes(value), false, 'The saved value is never shown');
+    await button('Save changes').click();
+    await closed();
+    assert.deepEqual(launch(), {command: process.execPath, args: [script], env: {API_TOKEN: value}}, 'Leaving the placeholder keeps the stored value');
+  } finally { await app.stop(); }
+});
+
