@@ -9,7 +9,7 @@ import {z} from 'zod';
 import type {Hub} from '../core.js';
 import {safeFetch,validateTarget} from './network.js';
 import {listManagementTools,callManagementTool,isManagementTool,isDelegated,verifyOwnerStepUp,assertDelegation} from '../management.js';
-import {isStdio,launchSchema,launchSecrets,ProcessPool,StartError,startTimeout,type Launch} from './stdio.js';
+import {isStdio,launchSchema,launchSecrets,ProcessPool,redactSecrets,savedValue,secretReference,StartError,startTimeout,type Launch} from './stdio.js';
 import {gatewayToolName} from '../names.js';
 export {safeFetch,validateTarget} from './network.js';
 
@@ -46,7 +46,7 @@ function safeSchema(schema:unknown):void {
  const visit=(value:unknown):void=>{if(++nodes>2048)fail('schema_too_complex');if(value&&typeof value==='object')for(const[key,item]of Object.entries(value)){if((key==='pattern'&&typeof item==='string'&&(!safeRegex(item,{limit:16})||item.length>256))||key==='patternProperties')fail('unsafe_schema_pattern');visit(item);}};visit(schema);
 }
 function redact(value:unknown,secrets:string[]):unknown {
- if(typeof value==='string'){let text=value;for(const secret of secrets)if(secret)text=text.split(secret).join('[REDACTED]');return text;}
+ if(typeof value==='string')return redactSecrets(value,secrets);
  if(Array.isArray(value))return value.map(item=>redact(item,secrets));
  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([key,item])=>[redact(key,secrets) as string,redact(item,secrets)]));return value;
 }
@@ -113,8 +113,14 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   try{await verifyOwnerStepUp(hub,req,{password:typeof b.password==='string'?b.password:undefined,totp:typeof b.totp==='string'?b.totp:undefined});}
   catch(error){launchDenials.push(now);throw error;}
   let env=b.env??old?.env??{};
-  // On an edit, null keeps the stored value of a variable.
-  if(old&&env&&typeof env==='object'&&!Array.isArray(env))env=Object.fromEntries(Object.entries(env).map(([name,value])=>[name,value===null&&Object.hasOwn(old.env,name)?old.env[name]:value]));
+  // Secret references are not supported yet: refuse them rather than store or run them literally.
+  const texts=[b.command,...(Array.isArray(b.args)?b.args:[]),...(env&&typeof env==='object'&&!Array.isArray(env)?Object.values(env):[])];
+  if(texts.some(text=>typeof text==='string'&&secretReference.test(text)))fail('secret_reference_unsupported');
+  // On an edit, null or the saved-value placeholder keeps the stored value of a variable; neither is ever stored as a value.
+  if(env&&typeof env==='object'&&!Array.isArray(env))env=Object.fromEntries(Object.entries(env).map(([name,value])=>{
+   if(value===null||value===savedValue){if(old&&Object.hasOwn(old.env,name))return [name,old.env[name]];fail('invalid_env');}
+   return [name,value];
+  }));
   const launch=launchSchema.safeParse({command:b.command??old?.command,args:b.args??old?.args??[],env});if(!launch.success)fail('invalid_command');return launch.data;
  }
  const breakers=new Map<string,{failures:number;openUntil:number;trial:boolean}>();
@@ -166,21 +172,27 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   try{try{await client.connect(transport,{signal,timeout:u.timeout_ms});}catch(error){const status=(error as {status?:number;statusCode?:number}).status??(error as {statusCode?:number}).statusCode;if(status===401||status===403)fail('upstream_auth_required',403);throw Object.assign(new Error('upstream_connect_failure'),{upstream_id:u.id});}return await work(client,[auth.secret]);}finally{await client.close().catch(()=>{});}
  }
  async function refresh(u:Upstream,req:FastifyRequest):Promise<{tools_count:number;names:string[]}>{
+  // A command server is not started while the gateway is stopped or the server is disabled.
+  if(isStdio(u.url)&&stopped())fail('gateway_stopped',403);
+  if(isStdio(u.url)&&u.status==='disabled')fail('upstream_disabled',403);
   const release=lock(u);const signal=AbortSignal.timeout(isStdio(u.url)?startTimeout+u.timeout_ms:u.timeout_ms);let authorityLost=false;try{
    const native=(hub as NativeHub);
-   const {tools,version}=u.url.startsWith('native://')?{tools:await cancellable(native.nativeTools!(u.connection_id!),signal),version:{name:'unifymcp-native',version:'1'}}:await connected(u,signal,async client=>{
+   const {tools,version,secrets}:{tools:Tool[];version:unknown;secrets:string[]}=u.url.startsWith('native://')?{tools:await cancellable(native.nativeTools!(u.connection_id!),signal) as Tool[],version:{name:'unifymcp-native',version:'1'},secrets:[]}:await connected(u,signal,async (client,known)=>{
     const tools:Tool[]=[];let cursor:string|undefined;const cursors=new Set<string>();
     for(let page=0;page<8;page++){
      const result=await client.listTools(cursor?{cursor}:undefined,{signal,timeout:u.timeout_ms,maxTotalTimeout:u.timeout_ms});
      tools.push(...result.tools);if(tools.length>maxTools)fail('too_many_tools');
      cursor=result.nextCursor;if(!cursor)break;if(cursors.has(cursor)||page===7)fail('invalid_pagination');cursors.add(cursor);
     }
-    return {tools,version:client.getServerVersion()};
+    return {tools,version:client.getServerVersion(),secrets:known.filter(secret=>secret.length>=8)};
    });
    if(tools.length>maxTools)fail('too_many_tools');
    const seen=new Set<string>();
-   const validated=tools.map(tool=>{
-    bounded(tool);if(!/^[a-zA-Z0-9_.:-]{1,128}$/.test(tool.name)||seen.has(tool.name))fail('invalid_tool');seen.add(tool.name);
+   const validated=tools.map(raw=>{
+    bounded(raw);if(secrets.some(secret=>raw.name.includes(secret)))fail('invalid_tool');
+    // Descriptions and schemas can echo a value the server was given; the owner and agents see them, so they are stored redacted.
+    const tool=redact(raw,secrets) as Tool;
+    if(!/^[a-zA-Z0-9_.:-]{1,128}$/.test(tool.name)||seen.has(tool.name))fail('invalid_tool');seen.add(tool.name);
     if(tool.description&&tool.description.length>12000)fail('invalid_tool');
     safeSchema(tool.inputSchema);const validator=schemaValidator(tool.inputSchema);if(!validator.validateSchema(tool.inputSchema))fail('invalid_schema');compileSchema(tool.inputSchema);
     const metadata={description:tool.description??'',input_schema:tool.inputSchema,annotations:tool.annotations??{}};
@@ -239,7 +251,10 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   const {trust_server,allow_writes}=body(req);if(trust_server!==true)fail('explicit_server_trust_required');
   if(allow_writes!==undefined&&typeof allow_writes!=='boolean')fail('invalid_write_policy');
   if(allow_writes&&isDelegated(req))fail('owner_required_for_write_policy',403);
-  const original=getUpstream(identifier(req)),discovery=await refresh(original,req);
+  const original=getUpstream(identifier(req));
+  // A delegated caller cannot turn a server the owner disabled back on.
+  if(original.status==='disabled'&&isDelegated(req))fail('owner_required_for_disabled_server',403);
+  const discovery=await refresh(original,req);
   if(!discovery.names.length)fail('no_current_tools_discovered',409);
   const names=new Set(discovery.names),riskCounts={read:0,write:0,delete:0};let approved=0;
   hub.db.transaction(()=>{
@@ -355,7 +370,8 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
    if(u&&failed)serverFailed(u.id);else if(u&&alive)breakers.delete(u.id);
    audit('tool.call',resource,dispatched||failed?'failure':'denied',code,principal,Date.now()-start);
    const incoming=req.headers.authorization?.replace(/^Bearer /i,'')??'';
-   throw new ProtocolError(-32000,redact(message,[...secrets,incoming]) as string,{code});
+   // Redacted before the cut, so a secret split by the cut never shows.
+   throw new ProtocolError(-32000,(redact(message,[...secrets,incoming]) as string).slice(0,500),{code});
   }finally{if(timer)clearInterval(timer);release?.();}
  }
  // Turns any failure into a controlled code; `failed` counts against the server, `alive` clears its failure count.
@@ -363,7 +379,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   const result=(code:CallCode,failed=false,alive=false,message:string=callMessages[code])=>({code,message,failed,alive});
   if(error instanceof CallError)return result(error.code,false,false,error.message);
   const unsure=state.dispatched&&state.risk!=='read';
-  if(UpstreamProtocolError.isInstance(error))return result('upstream_error',false,true,error.message.slice(0,500)||callMessages.upstream_error);
+  if(UpstreamProtocolError.isInstance(error))return result('upstream_error',false,true,error.message||callMessages.upstream_error);
   if(state.cancelled)return result(unsure?'outcome_unknown':'cancelled');
   const cause=(state.denied??error) as {message?:string;statusCode?:number;status?:number;cause?:{message?:string}};
   if(cause.message==='gateway_stopped')return result(unsure?'outcome_unknown':'gateway_stopped');

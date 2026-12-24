@@ -11,6 +11,7 @@ import {createApp} from '../src/app.js';
 import {exportConfig,importConfig,rotateMasterKey} from '../src/backup.js';
 import {loadConfig} from '../src/config.js';
 import {Hub} from '../src/core.js';
+import {hideSecretTail,redactSecrets,savedValue,secretArgs} from '../src/gateway/stdio.js';
 
 const password='Correct-horse.battery/staple-2026',secret='stdio-secret-canary',script=fileURLToPath(new URL('./fixtures/stdio-server.mjs',import.meta.url));
 const alive=(pid:number)=>{try{process.kill(pid,0);return true;}catch{return false;}};
@@ -128,4 +129,52 @@ test('commands survive key rotation and stay out of the exported configuration',
  const nextKey=join(f.dir,'next.key');writeFileSync(nextKey,randomBytes(32),{mode:0o600});await rotateMasterKey(old,nextKey);
  const next=new Hub(join(f.dir,'hub.sqlite'),readFileSync(config.masterKeyFile),config);t.after(()=>next.close());
  const row=next.db.prepare('SELECT id,launch FROM upstream').get() as any;assert.equal(JSON.parse(next.open(row.launch,'launch:'+row.id)).env.API_TOKEN,secret);
+});
+
+test('secrets are redacted completely, longest first, and a cut never shows part of one',()=>{
+ assert.equal(redactSecrets('one LONGSECRET and LONG',['LONG','LONGSECRET']),'one [REDACTED] and [REDACTED]');
+ assert.equal(hideSecretTail('value LONGSE',['LONGSECRET']),'value ');
+ assert.deepEqual(secretArgs(['--token=abcdefgh1','--password','pw-canary-1','-v','a'.repeat(32),'--path=/tmp/x']),['abcdefgh1','pw-canary-1','a'.repeat(32)]);
+});
+
+test('secret-looking arguments are redacted from tool output, as environment values are',async t=>{
+ const f=await fixture(t),argument='arg-canary-123456';
+ const server=await f.add({args:[script,`--token=${argument}`]});
+ await f.ok('POST',`upstreams/${server.id}/auto-approve-tools`,{trust_server:true});f.grantAll();
+ const result=await f.inspect(await f.connect());
+ assert.ok(result.args.includes('--token=[REDACTED]'),JSON.stringify(result.args));
+ assert.equal(JSON.stringify(result).includes(argument),false);
+});
+
+test('refresh does not start a disabled or stopped command server, and a delegated caller cannot re-enable it',async t=>{
+ const f=await fixture(t),server=await f.add();
+ await f.ok('POST',`upstreams/${server.id}/auto-approve-tools`,{trust_server:true});
+ await f.ok('POST',`upstreams/${server.id}/disable`);
+ const disabled=await f.send('POST',`upstreams/${server.id}/refresh`);
+ assert.equal(disabled.statusCode,403);assert.equal(disabled.json().message,'upstream_disabled');
+ const manager=await f.connect(['write']);
+ const delegated=await manager.callTool({name:'wheremymcp_manage_server_auto_approve',arguments:{id:server.id,trust_server:true}}).catch(error=>({isError:true,error}));
+ assert.equal(delegated.isError,true);
+ assert.equal(f.hub.db.prepare('SELECT status FROM upstream WHERE id=?').pluck().get(server.id),'disabled');
+ await f.ok('POST',`upstreams/${server.id}/approve`);
+ const before=f.starts().length;
+ await f.ok('POST','emergency-stop',{enabled:true});
+ const stopped=await f.send('POST',`upstreams/${server.id}/refresh`);
+ assert.equal(stopped.statusCode,403);assert.equal(stopped.json().message,'gateway_stopped');
+ assert.equal(f.starts().length,before,'An emergency stop must not start a command');
+ await f.ok('POST','emergency-stop',{enabled:false});
+ await f.ok('POST',`upstreams/${server.id}/refresh`);
+});
+
+test('the saved-value placeholder keeps a stored variable and is never stored; unknown names and secret references are refused',async t=>{
+ const f=await fixture(t),server=await f.add();
+ const stored=()=>JSON.parse(f.hub.open(f.hub.db.prepare('SELECT launch FROM upstream WHERE id=?').pluck().get(server.id) as string,'launch:'+server.id));
+ assert.equal((await f.send('PATCH',`upstreams/${server.id}`,{password,env:{API_TOKEN:savedValue,FIXTURE_LOG:null,EXTRA:'1'}})).statusCode,200);
+ assert.equal(stored().env.API_TOKEN,secret);assert.equal(stored().env.EXTRA,'1');
+ assert.equal((await f.send('PATCH',`upstreams/${server.id}`,{password,env:{NEW_ONE:savedValue,API_TOKEN:null,FIXTURE_LOG:null}})).statusCode,400,'A placeholder needs a stored name');
+ assert.equal((await f.send('PATCH',`upstreams/${server.id}`,{password,env:{API_TOKEN:null,FIXTURE_LOG:null,NEW_ONE:null}})).statusCode,400,'Null needs a stored name too');
+ assert.equal((await f.send('POST','upstreams',{name:'x',...f.launch,password,env:{API_TOKEN:savedValue}})).statusCode,400,'A new server has nothing to keep');
+ const reference=await f.send('POST','upstreams',{name:'x',command:process.execPath,args:['${secret:TOKEN}'],env:{},password});
+ assert.equal(reference.statusCode,400);assert.equal(reference.json().message,'secret_reference_unsupported');
+ assert.equal(f.starts().length,0);assert.equal(stored().env.API_TOKEN,secret);
 });
