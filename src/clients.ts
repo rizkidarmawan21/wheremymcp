@@ -8,6 +8,8 @@ export const shellWord=(value:string)=>/^[A-Za-z0-9_./:-]+$/.test(value)?value:`
 /** Hermes reads its header token from a variable named after the server. */
 const tokenVariable=(kind:ClientKind)=>kind==='hermes'?'MCP_WHEREMYMCP_API_KEY':'WHEREMYMCP_TOKEN';
 
+const geminiWarning='Warning: if you later run gemini mcp add or gemini mcp remove for any server while WHEREMYMCP_TOKEN is set, Gemini CLI writes the token itself into ~/.gemini/settings.json. Run unset WHEREMYMCP_TOKEN in that shell first. An export line in your shell profile sets the variable in every new shell, so unset it each time.';
+
 /** Steps for bash or zsh. None of them contains the token. */
 export interface ClientCommand{setToken:string;persist:string;run:string;runNote:string|null;check:string;checkNote:string|null;reload:string}
 
@@ -23,7 +25,7 @@ function clientCommand(kind:ClientKind,url:string):ClientCommand|null{
    'Quit any running Codex session and start it again from a shell that has the variable.',{checkNote:'This lists the entry without connecting. In a Codex session, /mcp shows the connection.'});
   case 'gemini':return steps(`gemini mcp add --scope user --transport http --header ${shellWord('Authorization: Bearer ${WHEREMYMCP_TOKEN}')} ${name} ${address}`,'gemini mcp list',
    'Quit any running Gemini CLI session and start it again from a shell that has the variable.',{checkNote:'Run it in a trusted folder. Gemini CLI shows the server as Disabled elsewhere.',
-    runNote:'Warning: if you later run gemini mcp add or gemini mcp remove for any server while WHEREMYMCP_TOKEN is set, Gemini CLI writes the token itself into ~/.gemini/settings.json. Run unset WHEREMYMCP_TOKEN in that shell first.'});
+    runNote:geminiWarning});
   case 'hermes':return steps(`: "\${MCP_WHEREMYMCP_API_KEY:?set the token first}" && hermes mcp add ${name} --url ${address} --auth header`,`hermes mcp test ${name}`,
    'Restart Hermes, and its gateway if you run one, so they start with the variable.',{
     persist:'To keep it, open ~/.hermes/.env in an editor and add the line MCP_WHEREMYMCP_API_KEY=… with your token. Typed in an editor, it does not reach the shell history. The file then holds the token as plain text, so keep it private.',
@@ -56,5 +58,5 @@ export function clientConfig(kind:ClientKind,url:string):{snippet:string;path:st
  };
  const [path,snippet]=formats[kind];
  const environment=`Set ${variable} in the client environment using the token shown at creation or rotation. Restart or reload MCP configuration.`;
- return {snippet,path,instructions:environment+(kind==='other'?' This output is transport guidance, not a native config.':' Compatibility with your installed client version must be verified.'),command:clientCommand(kind,url),noCommand:noCommand[kind]??null};
+ return {snippet,path,instructions:environment+(kind==='other'?' This output is transport guidance, not a native config.':' Compatibility with your installed client version must be verified.')+(kind==='gemini'?` ${geminiWarning}`:''),command:clientCommand(kind,url),noCommand:noCommand[kind]??null};
 }

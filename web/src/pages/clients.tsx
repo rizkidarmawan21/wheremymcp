@@ -128,7 +128,7 @@ function CommandSteps({ command }: { command: NonNullable<ClientConfig["command"
         </li>
         <li>
           <p>Check it.</p>
-          <Code value={command.check} />
+          <Code value={command.check} copy="Copy check command" />
           {command.checkNote && <p className="text-muted-foreground">{command.checkNote}</p>}
         </li>
         <li>

@@ -184,7 +184,8 @@ test('owner manages accounts, servers, tools, access and clients through the rea
         continue;
       }
       assert.match(await shownFor(), new RegExp(`${kind} mcp add `), `${kind} shows its command first`);
-      await dialog.getByRole('button', {name: 'Copy command'}).waitFor();
+      await dialog.getByRole('button', {name: 'Copy command', exact: true}).waitFor();
+      await dialog.getByRole('button', {name: 'Copy check command', exact: true}).waitFor();
       await dialog.getByRole('tab', {name: 'Config file'}).click();
       assert.doesNotMatch(await shownFor(), /mcp add/);
     }

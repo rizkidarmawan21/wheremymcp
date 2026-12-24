@@ -31,6 +31,14 @@ test('a client has a command or says why not, and reads the token from one varia
   }
 });
 
+test('only Gemini CLI warns that it can write the token, in both views', () => {
+  for (const kind of clientKinds) {
+    const {command, instructions} = clientConfig(kind, url);
+    for (const text of [instructions, command?.runNote ?? ''])
+      assert.equal(/writes the token itself.*every new shell/.test(text), kind === 'gemini', kind);
+  }
+});
+
 test('bash reads every quoted word back unchanged', () => {
   for (const value of [url, 'http://[::1]:8080/mcp', "a'b c", '$HOME `id` $(id); & | * ~ "x" \\ \n end', ''])
     assert.equal(execFileSync('bash', ['-c', `printf %s ${shellWord(value)}`], {encoding: 'utf8'}), value);

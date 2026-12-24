@@ -39,7 +39,7 @@ Native GitHub/Google/Slack connections expose native provider tools. A remote MC
 | Pi | `pi mcp add` | `WHEREMYMCP_TOKEN` | 1.11.0, connected to a local instance | `pi mcp add --help` |
 | Cursor | none | `WHEREMYMCP_TOKEN` | 2026.12.23 CLI, file not run | `cursor-agent mcp --help` |
 
-Gemini CLI 0.74.1 writes the value of a referenced variable into `~/.gemini/settings.json` when a later `gemini mcp add` or `gemini mcp remove` runs with that variable set, whether the reference came from the command or the file. Unset `WHEREMYMCP_TOKEN` before running those. The dashboard says this next to the command.
+Gemini CLI 0.74.1 writes the value of a referenced variable into `~/.gemini/settings.json` when a later `gemini mcp add` or `gemini mcp remove` runs with that variable set, whether the reference came from the command or the file. Unset `WHEREMYMCP_TOKEN` before running those; an export line in a shell profile sets it in every new shell. The dashboard says this in both the command and the config file view.
 
 OpenCode 2.x documents different `mcp add` options; the command shown is for 1.x.
 
