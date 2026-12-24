@@ -12,6 +12,8 @@ import {exportConfig,importConfig,rotateMasterKey} from '../src/backup.js';
 import {loadConfig} from '../src/config.js';
 import {Hub} from '../src/core.js';
 import {managementToolPrefix} from '../src/management.js';
+import {safeFetch} from '../src/gateway/network.js';
+import {safeReason} from '../src/log.js';
 import {hideSecretTail,metadataSecrets,redactSecrets,savedValue,secretArgs} from '../src/gateway/stdio.js';
 
 const password='Correct-horse.battery/staple-2026',secret='stdio-secret-canary',script=fileURLToPath(new URL('./fixtures/stdio-server.mjs',import.meta.url));
@@ -279,4 +281,22 @@ test('requests, outbound calls and errors are logged with the request id, withou
  const crashed=await f.send('GET','settings');assert.equal(crashed.statusCode,500);
  const internal=parsed().find(line=>line.event==='error'&&line.request_id===crashed.json().request_id);assert.equal(internal.error_class,'Error');assert.ok(internal.stack.length);
  assert.doesNotMatch(f.lines.join(''),new RegExp(`${secret}|query-canary|argument-canary|Cannot log in|boom|${password}|Bearer`));
+});
+
+test('lines anyone can produce are capped and counted, and a failing log never fails a request',async t=>{
+ const f=await fixture(t);let now=Date.now();t.mock.method(Date,'now',()=>now);
+ const requests=()=>f.lines.map(line=>JSON.parse(line)).filter(line=>line.event==='request');
+ const before=requests().length;
+ for(let i=0;i<70;i++)assert.equal((await f.app.inject({method:'GET',url:'/api/v1/clients',headers:{host:f.hub.config.origin.slice(7)}})).statusCode,403);
+ assert.equal(requests().length-before,60);
+ now+=60_000;await f.ok('GET','clients');assert.equal(requests().at(-1).dropped,10);
+ let attempts=0;f.lines.push=()=>{attempts++;throw new Error('disk full');};
+ await f.ok('GET','clients');await until(()=>attempts>0,'The sink was tried');
+});
+
+test('a blocked or slow outbound request has a safe reason, and callers see the same message as before',async t=>{
+ const reason=async(url:string,policy:Parameters<typeof safeFetch>[2])=>{const error=await safeFetch(url,{},policy).then(()=>assert.fail('not refused'),(error:Error)=>error);assert.equal(error.message,'outbound_request_rejected');return safeReason(error);};
+ assert.equal(await reason('https://127.0.0.1:1/',{}),'blocked_target');
+ const silent=createServer(()=>{});await new Promise<void>(resolve=>silent.listen(0,'127.0.0.1',resolve));t.after(()=>{silent.closeAllConnections();silent.close();});
+ assert.equal(await reason(`http://127.0.0.1:${(silent.address() as {port:number}).port}/`,{allowedPrivateIps:['127.0.0.1'],timeoutMs:100}),'outbound_timeout');
 });

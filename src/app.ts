@@ -22,11 +22,18 @@ export async function createApp(hub:Hub,sink?:Sink){
   if(config.publicMode && !(hub.db.prepare('SELECT mfa_enabled FROM owner WHERE id=1').get() as any)?.mfa_enabled)throw new Error('Public mode requires a claimed owner with MFA enabled; configure it in local mode first');
   const app=Fastify({logger:false,bodyLimit:config.maxBodyBytes,requestTimeout:30000,connectionTimeout:10000,keepAliveTimeout:5000,trustProxy:config.publicMode?config.trustedProxies:false,routerOptions:{maxParamLength:256}});
   app.decorateRequest('ownerSession',undefined);
+  // Anyone can produce these lines, so they are capped: a flood must not rotate the useful ones away.
+  let noisyWindow=0,noisy=0,dropped=0;
   app.addHook('onResponse',async(request,reply)=>{
     const route=request.routeOptions.url;
     // Probes and dashboard files would drown the rest.
     if(route==='/'||route==='/*'||route?.startsWith('/health/'))return;
-    log({event:'request',request_id:request.id,method:request.method,route,status:reply.statusCode,latency_ms:Math.round(reply.elapsedTime)});
+    if(route===undefined||[401,403,429].includes(reply.statusCode)){
+      const now=Date.now();if(now-noisyWindow>=60_000){noisyWindow=now;noisy=0;}
+      if(++noisy>60){dropped++;return;}
+    }
+    log({event:'request',request_id:request.id,method:request.method,route,status:reply.statusCode,latency_ms:Math.round(reply.elapsedTime),dropped:dropped||undefined});
+    dropped=0;
   });
   // Injection starts a new async context; bind the manager principal when the delegated handler runs.
   app.addHook('onRoute',options=>{const handler=options.handler;options.handler=function(request,reply){return requestId.run(request.id,()=>withManagementAudit(hub,request,()=>handler.call(this,request,reply)));};});
@@ -58,7 +65,7 @@ export async function createApp(hub:Hub,sink?:Sink){
     }
   });
   const logError=(error:unknown,request:FastifyRequest,status:number,reason:string)=>{
-    const {upstreamId,reason:cause,code,stack,message}=error as {upstreamId?:string;reason?:string;code?:unknown;stack?:string;message?:string};
+    const {upstreamId,logReason:cause,code,stack,message}=error as {upstreamId?:string;logReason?:string;code?:unknown;stack?:string;message?:string};
     // Only the stack frames: a message can quote input or upstream output, over several lines.
     const after=status===500&&stack&&message!==undefined?stack.indexOf(message):-1;
     log({event:'error',request_id:request.id,method:request.method,route:request.routeOptions.url,status,reason,cause,server_id:upstreamId,

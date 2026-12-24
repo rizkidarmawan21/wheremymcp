@@ -17,6 +17,7 @@ async function main(){
   }catch(e){await unlink(lock).catch(()=>{});ownsLock=false;releaseLease();releaseLease=undefined;throw e;}
  });
  try{
+  for(const stream of [process.stdout,process.stderr])stream.on('error',()=>{});
   const app=await createApp(hub,(line,error)=>(error?process.stderr:process.stdout).write(line));await app.listen({host:config.host,port:config.port});
   process.stdout.write(`WhereMyMCP listening on ${config.origin}; mode=${config.publicMode?'public':'local'}\n`);
   let stopping=false;const shutdown=async()=>{if(stopping)return;stopping=true;const deadline=setTimeout(()=>process.exit(1),20000);deadline.unref();let status=0;try{await app.close();hub.db.pragma('wal_checkpoint(TRUNCATE)');hub.close();if(ownsLock)await unlink(lock);}catch{status=1;}finally{releaseLease?.();clearTimeout(deadline);process.exit(status);}};

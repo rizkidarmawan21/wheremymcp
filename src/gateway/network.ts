@@ -82,6 +82,9 @@ export async function safeFetch(input:string|URL|Request,init:RequestInit={},pol
     const body=new Uint8Array(size);let offset=0;for(const chunk of chunks){body.set(chunk,offset);offset+=chunk.length;}
     const outHeaders=new Headers([...response.headers]);outHeaders.delete('content-encoding');outHeaders.delete('content-length');outHeaders.delete('set-cookie');
     return new Response([204,205,304].includes(response.status)?null:body,{status:response.status,statusText:response.statusText,headers:outHeaders});
-  } catch(error) { throw new Error((error as Error)?.message==='response_too_large'?'response_too_large':'outbound_request_rejected'); }
+  } catch(error) {
+    // Callers get a fixed message; `logCause` only tells the server log why.
+    throw Object.assign(new Error((error as Error)?.message==='response_too_large'?'response_too_large':'outbound_request_rejected'),{logCause:timeout.aborted?new Error('outbound_timeout'):error});
+  }
   finally {if(agent) await agent.destroy();}
 }
