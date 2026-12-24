@@ -88,6 +88,6 @@ For air-gapped operation, preload an image built for the target architecture and
 
 ## Server log
 
-The gateway writes one JSON line per event to the container log: each request (not health probes or dashboard files), each call to an MCP server or provider, the start and exit of command servers (stdout), and server errors (stderr). Request bodies, headers, query strings, arguments and error text are not logged.
+The gateway writes one JSON line per event to the container log: each request (not health probes, dashboard files or successful checks for waiting approvals), each call to an MCP server or provider, the start and exit of command servers (stdout), and server errors (stderr). Request bodies, headers, query strings, arguments and error text are not logged.
 
 With Compose, read it with `docker compose logs hub`. A failed request shows an id such as `req-7b` in the dashboard: search for it. Ids start again after a restart, so compare the time too. The Compose files keep at most 3 files of 10 MB.

@@ -28,6 +28,8 @@ export async function createApp(hub:Hub,sink?:Sink){
     const route=request.routeOptions.url;
     // Probes and dashboard files would drown the rest.
     if(route==='/'||route==='/*'||route?.startsWith('/health/'))return;
+    // So would the Approvals page, which asks every few seconds. A refused or failed poll is still logged.
+    if(route==='/api/v1/approvals/pending'&&request.method==='GET'&&reply.statusCode===200)return;
     if(route===undefined||[401,403,429].includes(reply.statusCode)){
       const now=Date.now();if(now-noisyWindow>=60_000){noisyWindow=now;noisy=0;}
       if(++noisy>60){dropped++;return;}

@@ -16,7 +16,7 @@ import {PendingApprovals,pendingPerClient,pendingTotal,pendingLifetime,redactArg
 const sessionToken='owner-session-token',csrf='owner-csrf-token';
 
 // The real app and schema, a local MCP server with one delete tool and one write tool, and an inserted owner session.
-async function fixture(t:any){
+async function fixture(t:any,sink?:(line:string)=>void){
  let calls=0;
  const handler=createMcpHandler(()=>{
   const server=new Server({name:'fake',version:'1'},{capabilities:{tools:{}}});
@@ -29,7 +29,7 @@ async function fixture(t:any){
  const probe=createServer();await new Promise<void>(resolve=>probe.listen(0,'127.0.0.1',resolve));const port=(probe.address() as any).port;await new Promise<void>(resolve=>probe.close(()=>resolve()));
  const dir=await mkdtemp(join(tmpdir(),'wheremymcp-approvals-')),config=loadConfig({HUB_DATA_DIR:dir,HUB_PORT:String(port)}),key=randomBytes(32);
  await writeFile(config.masterKeyFile,key,{mode:0o600});
- let hub=new Hub(join(dir,'hub.sqlite'),key,config),app=await createApp(hub);await app.listen({host:'127.0.0.1',port});
+ let hub=new Hub(join(dir,'hub.sqlite'),key,config),app=await createApp(hub,sink);await app.listen({host:'127.0.0.1',port});
  const clients:Client[]=[];
  t.after(async()=>{await Promise.all(clients.map(c=>c.close().catch(()=>{})));await app.close();hub.close();await handler.close();upstream.closeAllConnections();await new Promise<void>(resolve=>upstream.close(()=>resolve()));await rm(dir,{recursive:true,force:true});});
  hub.db.prepare('INSERT INTO session VALUES(?,?,?,?,?,?,?)').run(randomUUID(),hashToken(sessionToken),hashToken(csrf),csrf,Date.now(),Date.now(),Date.now()+3600_000);
@@ -243,4 +243,20 @@ test('a replaced secret drops waiting and given approvals of that account; a ren
  await f.ok('PATCH','/api/v1/connections/'+connection.id,{secret:'other-account-secret'});
  assert.equal(open(),0);assert.equal((await f.waiting()).length,0);assert.equal((await f.decide(second.id,'approve')).statusCode,404);
  assert.equal(await a.call(args),'approval_required');assert.equal(f.calls(),0);
+});
+
+test('the server log leaves out successful polls and never holds the arguments of a blocked call',async t=>{
+ const lines:string[]=[],f=await fixture(t,line=>lines.push(line)),a=await f.agent('one'),args={applicationId:'argument-canary'};
+ const logged=()=>lines.map(line=>JSON.parse(line)),pendingLines=()=>logged().filter(line=>line.route==='/api/v1/approvals/pending').map(line=>line.status);
+ assert.equal(await a.call(args),'approval_required');
+ const [request]=await f.waiting();await f.waiting();assert.deepEqual(pendingLines(),[]);
+ const refused=(await f.send('GET','/api/v1/approvals/pending',undefined,{})).statusCode;
+ assert.ok(refused>=400);assert.deepEqual(pendingLines(),[refused]);
+ assert.equal((await f.decide(request.id,'reject')).statusCode,200);
+ assert.equal(await a.call(args),'approval_rejected');
+ assert.ok(logged().some(line=>line.route==='/api/v1/approvals/pending/:id/reject'&&line.status===200),'decisions are logged');
+ assert.ok(logged().some(line=>line.route==='/mcp'&&line.status===200));
+ // A call that waits for the owner never reaches the MCP server.
+ assert.ok(!logged().some(line=>line.operation==='tool_call'||line.event==='error'));
+ assert.doesNotMatch(lines.join(''),/argument-canary/);
 });
