@@ -94,6 +94,8 @@ export interface PendingCall {
   /** JSON text, with credential-looking values already replaced by the gateway. */
   arguments: string
   redacted: boolean
+  /** A delete with hidden values can only be approved through the form. */
+  by_hand: boolean
   created_at: number
   expires_at: number
 }

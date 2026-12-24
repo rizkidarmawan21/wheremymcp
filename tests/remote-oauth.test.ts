@@ -116,3 +116,18 @@ test('re-authorizing against a new issuer does not carry the old refresh token t
  assert.equal(stored.access_token,'other-access');
  assert.equal(stored.refresh_token,undefined,'the refresh token issued by the old issuer must not be kept for the new one');
 });
+
+test('signing in again drops unused approvals of that account; a token refresh keeps them',async t=>{
+ const f=fixture(t),upstream=randomUUID(),tool=randomUUID(),profile=(f.hub.db.prepare('SELECT id FROM profile').get() as any).id,client=randomUUID();
+ f.hub.db.prepare('INSERT INTO client(id,name,kind,profile_id,token_hash,status,created_at) VALUES(?,?,?,?,?,?,?)').run(client,'c','codex',profile,'hash','active',Date.now());
+ f.hub.db.prepare('INSERT INTO upstream(id,name,url,connection_id,status,created_at) VALUES(?,?,?,?,?,?)').run(upstream,'remote',f.config.resource,f.id,'active',Date.now());
+ f.hub.db.prepare('INSERT INTO tool(id,upstream_id,name,gateway_name,input_schema,fingerprint) VALUES(?,?,?,?,?,?)').run(tool,upstream,'t','remote__t','{}','f');
+ const approve=()=>f.hub.db.prepare('INSERT INTO approval VALUES(?,?,?,?,?,NULL)').run(randomUUID(),client,tool,'h',Date.now()+60_000);
+ const open=()=>f.hub.db.prepare('SELECT count(*) FROM approval').pluck().get();
+ const signIn=async()=>{const state=new URL((await f.manager.start(f.id,f.sessionId)).authorization_url).searchParams.get('state')!;await f.manager.finish(f.id,state,'code',f.sessionId,f.config.issuer);};
+ await signIn();approve();
+ const row=f.hub.db.prepare('SELECT credential FROM connection WHERE id=?').get(f.id) as any,credential=JSON.parse(f.hub.open(row.credential,'connection:'+f.id));
+ f.hub.db.prepare('UPDATE connection SET credential=? WHERE id=?').run(f.hub.seal(JSON.stringify({...credential,expires_at:1}),'connection:'+f.id),f.id);
+ await f.manager.resolve(f.id);assert.equal(open(),1,'token refresh');
+ await signIn();assert.equal(open(),0,'new sign-in');
+});

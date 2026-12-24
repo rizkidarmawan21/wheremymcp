@@ -148,11 +148,12 @@ export function HiddenNotice({ text }: { text: string }) {
   return <p className="text-sm text-warning">This text has hidden or direction-control characters, shown as escapes. Read what it says before you approve it.</p>
 }
 
-export function Code({ value, copy, className }: { value: unknown; copy?: string; className?: string }) {
+/** `full` shows the whole text without a scroll box, for text that must be read before a decision. */
+export function Code({ value, copy, className, full }: { value: unknown; copy?: string; className?: string; full?: boolean }) {
   const text = typeof value === "string" ? value : JSON.stringify(value, null, 2)
   return (
     <div className={cn("space-y-2", className)}>
-      <pre tabIndex={0} className="max-h-80 overflow-auto rounded-lg border bg-muted/50 p-3 font-mono text-xs/relaxed wrap-anywhere whitespace-pre-wrap outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+      <pre tabIndex={0} className={cn("overflow-auto rounded-lg border bg-muted/50 p-3 font-mono text-xs/relaxed wrap-anywhere whitespace-pre-wrap outline-none focus-visible:ring-3 focus-visible:ring-ring/50", !full && "max-h-80")}>
         {showHidden(text)}
       </pre>
       <HiddenNotice text={text} />

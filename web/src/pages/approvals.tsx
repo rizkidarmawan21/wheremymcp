@@ -3,7 +3,7 @@ import { StampIcon } from "lucide-react"
 
 import { useDialogs } from "@/components/dialogs"
 import { Form } from "@/components/form"
-import { ActionButton, Code, Details, EmptyState, Load, PageHeader } from "@/components/page"
+import { ActionButton, Code, Details, EmptyState, Load, PageHeader, showHidden } from "@/components/page"
 import { SaveSecret } from "@/components/secret"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -78,27 +78,32 @@ function WaitingCalls() {
           {[...seen.current.values()].map((call) => {
             const open = waiting.has(call.id) && !decided[call.id]
             return (
-              <Card key={call.id} role="group" aria-label={`${call.client}: ${call.server} ${call.tool}`}>
+              <Card key={call.id} role="group" aria-label={showHidden(`${call.client}: ${call.server} ${call.tool}`)}>
                 <CardHeader>
                   <CardTitle className="flex flex-wrap items-center gap-2 wrap-anywhere">
-                    {call.server}: {call.tool}
+                    {showHidden(call.server)}: {showHidden(call.tool)}
                     <Badge variant={call.risk === "delete" ? "destructive" : "outline"}>{call.risk === "delete" ? "Delete" : "Write"}</Badge>
                   </CardTitle>
                   <CardDescription className="wrap-anywhere">
-                    From {call.client}, {formatAgo(call.created_at)}
+                    From {showHidden(call.client)}, {formatAgo(call.created_at)}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-3">
-                  <Code value={call.arguments} />
+                  <Code value={call.arguments} full />
                   {call.redacted && <p className="text-sm text-warning">Some values look like secrets and are shown as [HIDDEN]. The call sends the real values.</p>}
+                  {open && call.by_hand && (
+                    <p className="text-sm">This delete call has hidden values, so it cannot be approved here. Check them with the agent, then use Approve a call by hand below, or reject it.</p>
+                  )}
                   {open ? (
                     <div className="flex flex-wrap justify-end gap-2">
                       <ActionButton variant="outline" action={() => decide(call, "reject")}>
                         Reject
                       </ActionButton>
-                      <ActionButton variant={call.risk === "delete" ? "destructive" : "default"} action={() => decide(call, "approve")}>
-                        Approve
-                      </ActionButton>
+                      {!call.by_hand && (
+                        <ActionButton variant={call.risk === "delete" ? "destructive" : "default"} action={() => decide(call, "approve")}>
+                          Approve
+                        </ActionButton>
+                      )}
                     </div>
                   ) : (
                     <p className="text-sm text-muted-foreground">{decided[call.id] ?? "No longer waiting. It expired, was decided elsewhere or access changed."}</p>

@@ -29,10 +29,11 @@ Native GitHub/Google/Slack connections expose native provider tools. A remote MC
 
 When an agent makes a call that needs approval, the page lists it within a few seconds. **Approve** allows that client to run that tool with those arguments once, within 5 minutes; the agent repeats the same call. **Reject** answers repeats with `approval_rejected` until the request expires.
 
-- A request is dropped after 10 minutes, on a restart, on emergency stop, and when the client, its access, the tool or the server changed since the call.
-- One client can hold 10 requests and the instance 50. Rejected requests count until they expire.
+- A request is dropped after 10 minutes, on a restart, on emergency stop, and when the client, its access, the tool or the server changed since the call. Replacing an account's secret or signing in again also removes its unused approvals; a token refresh does not.
+- One client can hold 10 requests and the instance 50. Rejected requests count until 10 minutes after the rejection.
 - Arguments over 16 KiB are not listed; approve such a call by hand.
-- Values that look like credentials are shown as `[HIDDEN]` and the card says so. Detection is by argument name and known token formats, so it cannot find every secret.
+- A single token that reads as a credential is shown as `[HIDDEN]` and the card says so. Text with spaces, paths or shell characters is never hidden, so some secrets show on your screen.
+- A delete call with anything hidden has no **Approve** button: check the values and use **Approve a call by hand**.
 
 ## Request and rendering boundaries
 

@@ -2,8 +2,8 @@
 
 ## Unreleased — 0.1.0 candidate
 
-- One-click approvals: a call that needs approval appears on the Approvals page by itself, with Approve and Reject, and the agent repeats the same call without an ID. Waiting requests are kept in memory for 10 minutes, at most 10 per client and 50 in total; secret-looking values are hidden on screen. New error code `approval_rejected`. The form for approving by hand stays and now names missing required arguments.
-- Editing a server's URL, account, private-network exceptions or command removes the unused approvals of its tools.
+- One-click approvals: a call that needs approval appears on the Approvals page by itself, with Approve and Reject, and the agent repeats the same call without an ID. Waiting requests are kept in memory for 10 minutes, at most 10 per client and 50 in total; single credential tokens are hidden on screen, and a delete call with a hidden value must be approved by hand. New error code `approval_rejected`. The form for approving by hand stays and now names missing required arguments.
+- Editing a server's URL, account, private-network exceptions or command, replacing an account's secret, or signing in again removes the unused approvals of its tools.
 - Coolify Compose sets `HUB_SESSION_IDLE_MS` to 12 hours, so an idle owner dashboard session is no longer dropped after the 30-minute default.
 - Dashboard: a Guide page and an optional tour for new owners.
 - Owner login is throttled across all addresses. A browser that logged in earlier is not locked out by the throttle.

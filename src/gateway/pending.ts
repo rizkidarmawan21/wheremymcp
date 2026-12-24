@@ -1,3 +1,5 @@
+import type {Hub} from '../core.js';
+
 // Blocked calls that wait for the owner. Memory only: a restart forgets them and the next call asks again.
 export type PendingRequest={id:string;key:string;clientId:string;toolId:string;argumentsHash:string;stamp:string;view:string;redacted:boolean;rejected:boolean;createdAt:number;expiresAt:number};
 export const pendingLifetime=10*60_000;
@@ -19,44 +21,54 @@ export class PendingApprovals{
   this.entries.set(entry.key,entry);return true;
  }
  remove(key:string):void{this.entries.delete(key);}
+ dropTools(toolIds:Set<string>):void{for(const entry of this.waiting())if(toolIds.has(entry.toolId))this.entries.delete(entry.key);}
  clearWaiting():void{for(const entry of this.waiting())this.entries.delete(entry.key);}
 }
 const stores=new WeakMap<object,PendingApprovals>();
 export function pendingApprovals(hub:object):PendingApprovals{let store=stores.get(hub);if(!store){store=new PendingApprovals();stores.set(hub,store);}return store;}
+/** For a replaced secret or a new sign-in: the same connection may now be another account. A token refresh does not call this. */
+export function forgetConnectionApprovals(hub:Hub,connectionId:string):void{
+ const ids=hub.db.prepare('SELECT t.id FROM tool t JOIN upstream u ON u.id=t.upstream_id WHERE u.connection_id=?').pluck().all(connectionId) as string[];
+ const remove=hub.db.prepare('DELETE FROM approval WHERE tool_id=? AND used_at IS NULL');for(const id of ids)remove.run(id);
+ pendingApprovals(hub).dropTools(new Set(ids));
+}
 
+// The owner must see what they approve, so only a single token that reads as a credential is ever hidden: no spaces, no
+// shell or path characters, and never the rest of a line or string. A missed secret is the lesser harm.
 const hidden='[HIDDEN]';
-// Argument names, without separators, whose values are credentials. Names that only point at one, such as tokenId, stay readable.
-const secretName=/secret|passw|passphrase|pwd$|token(?!s)|apikey|privatekey|accesskey|credential|authorization|cookie|^auth$/;
-const referenceName=/(id|ids|name|names|url|uri|type|path|file|count|limit)$/;
-const isSecretName=(name:string)=>{const flat=name.toLowerCase().replace(/[^a-z0-9]/g,'');return secretName.test(flat)&&!referenceName.test(flat);};
+const looksSecret=(value:string)=>/^[A-Za-z0-9._~+=-]{8,4096}$/.test(value)&&/[A-Za-z]/.test(value)&&/\d/.test(value)
+ &&!/^[A-Z0-9]*_[A-Z0-9_]*$/.test(value)&&!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
+// The name must end with the credential word: secretsToDelete and tokenId name targets.
+const secretName=/(?:password|passwd|passphrase|pwd|secret|token|apikey|privatekey|accesskey|secretkey|credential|authorization|cookie|auth)$/;
+const isSecretName=(name:string)=>secretName.test(name.toLowerCase().replace(/[^a-z0-9]/g,''));
 // Variable names in `NAME=value` lines and in {name, value} pairs.
-const secretVariable=/secret|passw|passphrase|pwd|token|key|auth|credential/i;
-const patterns:[RegExp,string][]=[
- [/-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]{0,40}PRIVATE KEY-----|$)/g,hidden],
- [/\b([a-z][a-z0-9+.-]{0,30}:\/\/[^/\s:@]{0,200}:)[^/\s@]{1,500}@/gi,`$1${hidden}@`],
- [/\b(Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]{8,}/gi,`$1 ${hidden}`],
- [/([?&](?:access_token|refresh_token|token|api_?key|key|secret|password|signature)=)[^&\s"']+/gi,`$1${hidden}`],
- [/\b(?:gh[pousr]_|github_pat_|sk-|xox[abprs]-|umcp_|wmm_|AKIA)[A-Za-z0-9_-]{10,}/g,hidden],
- [/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g,hidden],
+const secretVariable=/(?:secret|password|passwd|passphrase|pwd|token|key|auth|credential)s?$/i;
+const knownTokens=/\b(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{60,255}|sk-(?:[a-z0-9]{1,12}-){0,3}(?=[A-Za-z0-9_-]{0,200}\d)(?=[A-Za-z0-9_-]{0,200}[A-Z])[A-Za-z0-9_-]{32,255}|xox[abprs]-\d{6,20}-[A-Za-z0-9-]{10,255}|(?:umcp|wmm)_[A-Za-z0-9_-]{43}|AKIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]{5,4096}\.[A-Za-z0-9_-]{5,8192}\.[A-Za-z0-9_-]{5,4096})(?![A-Za-z0-9_-])/g;
+// Only a complete key: both markers and base64 lines of the standard widths.
+const privateKey=/(-----BEGIN ([A-Z ]{0,40}PRIVATE KEY)-----)(?:\r?\n(?:[A-Za-z0-9+/]{64}|[A-Za-z0-9+/]{70}|[A-Za-z0-9+/]{76}))+(?:\r?\n[A-Za-z0-9+][A-Za-z0-9+/]{0,74}={0,2})?(\r?\n-----END \2-----)/g;
+// Each has the text before the token in group 1 and the token in group 2.
+const inContext=[
+ /\b((?:Bearer|Basic|bearer|basic)[ \t]+)([A-Za-z0-9._~+=-]+)(?=[\s"',]|$)/g,
+ /\b([a-z][a-z0-9+.-]{0,30}:\/\/[A-Za-z0-9._~%+-]{0,200}:)([A-Za-z0-9._~+=-]{1,500})(?=@[A-Za-z0-9[])/g,
+ /([?&](?:access_token|refresh_token|token|api_?key|key|secret|password|signature)=)([A-Za-z0-9._~+=-]+)(?=[&#\s"']|$)/gi,
 ];
 function redactText(text:string):string{
- let out=text;for(const[pattern,replacement]of patterns)out=out.replace(pattern,replacement);
- return out.replace(/^([ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]{0,127})[ \t]*=[ \t]*)(.+)$/gm,(line,start:string,name:string)=>secretVariable.test(name)?start+hidden:line);
+ let out=text.replace(privateKey,`$1\n${hidden}$3`).replace(knownTokens,hidden);
+ for(const pattern of inContext)out=out.replace(pattern,(match,before:string,token:string)=>looksSecret(token)?before+hidden:match);
+ return out.replace(/^([ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]{0,127})=(["']?))([A-Za-z0-9._~+=-]+)\3(?=[ \t\r]*$)/gm,(match,before:string,name:string,quote:string,token:string)=>secretVariable.test(name)&&looksSecret(token)?before+hidden+quote:match);
 }
-/** A copy of the arguments for the owner's screen, with credential-looking values replaced. */
+/** A copy of the arguments for the owner's screen, with credential tokens replaced. */
 export function redactArguments(args:unknown):{value:unknown;redacted:boolean}{
  let redacted=false;
  const visit=(value:unknown,secret:boolean):unknown=>{
-  if(typeof value==='string'||typeof value==='number'){
-   if(secret&&value!==''){redacted=true;return hidden;}
-   if(typeof value==='number')return value;
-   const text=redactText(value);if(text!==value)redacted=true;return text;
+  if(typeof value==='string'){
+   const text=secret&&looksSecret(value)?hidden:redactText(value);if(text!==value)redacted=true;return text;
   }
-  if(Array.isArray(value))return value.map(item=>visit(item,secret));
+  if(Array.isArray(value))return value.map(item=>visit(item,false));
   if(!value||typeof value!=='object')return value;
   const entries=Object.entries(value);
   const namesSecret=entries.some(([key,item])=>/^(name|key)$/i.test(key)&&typeof item==='string'&&secretVariable.test(item));
-  return Object.fromEntries(entries.map(([key,item])=>[key,visit(item,secret||isSecretName(key)||(namesSecret&&/^value$/i.test(key)))]));
+  return Object.fromEntries(entries.map(([key,item])=>[key,visit(item,isSecretName(key)||(namesSecret&&/^value$/i.test(key)))]));
  };
  return {value:visit(args,false),redacted};
 }

@@ -13,12 +13,16 @@ test('OAuth state is session/provider bound, single use and carries PKCE',async(
  let calls=0;
  const manager=new ProviderManager(hub,async(input,init)=>{calls++;const url=String(input);if(url.includes('/access_token')){assert.ok(String(init?.body).includes('code_verifier='));return Response.json({access_token:'provider-secret-canary',scope:'read:user',token_type:'bearer'});}return Response.json({id:123,login:'test-identity'});});
  try{const id=randomUUID();hub.db.prepare('INSERT INTO session VALUES(?,?,?,?,?,?,?)').run('session-a','token','csrf','encrypted',Date.now(),Date.now(),Date.now()+600000);hub.db.prepare('INSERT INTO connection(id,provider,alias,status,credential,config,created_at) VALUES(?,?,?,?,?,?,?)').run(id,'github','work','not_configured',hub.seal(JSON.stringify({client_secret:'byo-secret'}),`connection:${id}`),JSON.stringify({client_id:'byo-id'}),Date.now());
+ const profile=(hub.db.prepare('SELECT id FROM profile').get() as any).id;hub.db.prepare('INSERT INTO client(id,name,kind,profile_id,token_hash,status,created_at) VALUES(?,?,?,?,?,?,?)').run('c','c','codex',profile,'hash','active',Date.now());
+ hub.db.prepare('INSERT INTO upstream(id,name,url,connection_id,status,created_at) VALUES(?,?,?,?,?,?)').run('u','github',`native://github/${id}`,id,'active',Date.now());hub.db.prepare('INSERT INTO tool(id,upstream_id,name,gateway_name,input_schema,fingerprint) VALUES(?,?,?,?,?,?)').run('t','u','t','github__t','{}','f');
+ hub.db.prepare('INSERT INTO approval VALUES(?,?,?,?,?,NULL)').run('a','c','t','h',Date.now()+60_000);
  const start=manager.startOAuth(id,'session-a');const parsed=new URL(start.authorization_url);assert.equal(parsed.searchParams.get('code_challenge_method'),'S256');const state=parsed.searchParams.get('state')!;
  await assert.rejects(manager.finishOAuth('slack',state,'code','session-a'),/OAuth/);assert.equal(calls,0);
  await assert.rejects(manager.finishOAuth('github',state,'code','session-b'),/OAuth/);assert.equal(calls,0);
  const result=await manager.finishOAuth('github',state,'code','session-a');assert.equal(result.connection_id,id);
  await assert.rejects(manager.finishOAuth('github',state,'code','session-a'),/OAuth/);
  assert.equal((hub.db.prepare('SELECT status FROM connection WHERE id=?').get(id) as any).status,'connected');
+ assert.equal(hub.db.prepare('SELECT count(*) FROM approval').pluck().get(),0,'a new sign-in drops unused approvals');
  assert.ok(!JSON.stringify(hub.db.prepare('SELECT * FROM connection').all()).includes('provider-secret-canary'));
  }finally{hub.close();rmSync(dir,{recursive:true,force:true});}
 });

@@ -2,6 +2,7 @@ import {createHash, randomBytes} from 'node:crypto';
 import {createLocalJWKSet, jwtVerify} from 'jose';
 import {Hub, httpError} from '../core.js';
 import {safeFetch, type FetchPolicy} from './network.js';
+import {forgetConnectionApprovals} from './pending.js';
 
 type Fetcher = (input: string | URL | Request, init?: RequestInit, policy?: FetchPolicy) => Promise<Response>;
 interface Connection {
@@ -191,6 +192,7 @@ export class RemoteOAuthManager {
       if (saved.expires_at <= Date.now()) return failure('Remote OAuth authorization expired', 403);
       this.assertFlow(this.connection(connectionId), snapshot, sessionId);
       this.hub.db.prepare("UPDATE connection SET credential=?,status='connected',expires_at=NULL WHERE id=?").run(this.hub.seal(JSON.stringify(next), 'connection:' + connectionId), connectionId);
+      forgetConnectionApprovals(this.hub, connectionId);
       this.hub.setSetting(flowKey(connectionId), 'completed:' + state);
       this.hub.audit({principal: 'owner', action: 'remote_oauth.connected', resource: connectionId});
       return {connection_id: connectionId};

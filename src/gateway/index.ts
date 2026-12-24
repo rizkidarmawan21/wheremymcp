@@ -366,34 +366,40 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   if(changes===1)pending.remove(requestKey(clientId,toolId,hash));
   return changes===1;
  }
+ // A delete is not approved from a view with something hidden in it.
+ const needsForm=(risk:string,redacted:boolean)=>risk==='delete'&&redacted;
+ const byHand='The owner must approve this exact call. It has hidden values, so ask the owner to approve it by hand under Approvals in the dashboard, then repeat the same call.';
  // Records the blocked call for the owner, once per client, tool and arguments, and returns the error for the agent.
  function blocked(client:ClientRow,tool:ToolRow,u:Upstream,args:Record<string,unknown>,incoming:string):CallError{
   const hash=argumentHash(args),key=requestKey(client.id,tool.id,hash),held=pending.find(key);
+  if(approvedExists(client.id,tool.id,hash))return new CallError('approval_required','That approval ID is not valid for this call, and an approval for it exists already: repeat the same call without an ID.');
   if(held?.rejected)return new CallError('approval_rejected');
-  if(held&&review(held))return new CallError('approval_required');
+  if(held&&review(held))return needsForm(tool.risk,held.redacted)?new CallError('approval_required',byHand):new CallError('approval_required');
   if(Buffer.byteLength(JSON.stringify(args))>pendingMaxBytes)return new CallError('approval_required','The owner must approve this exact call. Its arguments are too large to show for one-click approval: ask the owner to approve it by hand under Approvals in the dashboard, then repeat the same call.');
   const view=redactArguments(args),now=Date.now();
+  if(incoming&&JSON.stringify(view.value).includes(incoming))view.redacted=true;
   const fresh=hub.db.prepare('SELECT * FROM client WHERE id=?').get(client.id) as ClientRow;
-  const added=pending.add({id:randomUUID(),key,clientId:client.id,toolId:tool.id,argumentsHash:hash,stamp:stampOf(fresh,tool,u),view:redactSecrets(JSON.stringify(view.value,null,2),[incoming]),redacted:view.redacted||(!!incoming&&JSON.stringify(view.value).includes(incoming)),rejected:false,createdAt:now,expiresAt:now+pendingLifetime});
+  const added=pending.add({id:randomUUID(),key,clientId:client.id,toolId:tool.id,argumentsHash:hash,stamp:stampOf(fresh,tool,u),view:redactSecrets(JSON.stringify(view.value,null,2),[incoming]),redacted:view.redacted,rejected:false,createdAt:now,expiresAt:now+pendingLifetime});
   if(!added)return new CallError('approval_required','The owner must approve this call, but too many calls are already waiting. Ask the owner to decide on them under Approvals in the dashboard, then repeat the same call later.');
-  audit('approval.request',tool.id,'success',undefined,client.id);return new CallError('approval_required');
+  audit('approval.request',tool.id,'success',undefined,client.id);return needsForm(tool.risk,view.redacted)?new CallError('approval_required',byHand):new CallError('approval_required');
  }
  // Deciding is for the signed-in owner only, never for a management client.
  const ownerOnly=(req:FastifyRequest)=>{if(isDelegated(req))fail('owner_session_required',403);};
  // The page polls this, which must not keep an idle owner session alive.
  app.get('/api/v1/approvals/pending',{preHandler:requireOwner,config:{passiveSession:true}},async req=>{
   ownerOnly(req);
-  return {requests:pending.waiting().flatMap(entry=>{const now=review(entry);return now?[{id:entry.id,client:now.client.name,server:now.u.name,tool:now.tool.name,risk:now.tool.risk,arguments:entry.view,redacted:entry.redacted,created_at:entry.createdAt,expires_at:entry.expiresAt}]:[];})};
+  return {requests:pending.waiting().flatMap(entry=>{const now=review(entry);return now?[{id:entry.id,client:now.client.name,server:now.u.name,tool:now.tool.name,risk:now.tool.risk,arguments:entry.view,redacted:entry.redacted,by_hand:needsForm(now.tool.risk,entry.redacted),created_at:entry.createdAt,expires_at:entry.expiresAt}]:[];})};
  });
  const waitingRequest=(req:FastifyRequest)=>{ownerOnly(req);const entry=pending.byId(identifier(req));if(!entry||!review(entry))fail('This request is no longer waiting. It expired, or access changed since the call.',404);return entry;};
  // The request body is ignored: the approval holds only what the gateway recorded from the agent's call.
  app.post('/api/v1/approvals/pending/:id/approve',{preHandler:requireOwner},async req=>{
   const entry=waitingRequest(req),id=randomUUID();
+  if(needsForm(getTool(entry.toolId).risk,entry.redacted))fail('This delete call has hidden values. Approve it by hand, or reject it.',409);
   hub.db.prepare('INSERT INTO approval VALUES(?,?,?,?,?,NULL)').run(id,entry.clientId,entry.toolId,entry.argumentsHash,Date.now()+approvedLifetime);
   pending.remove(entry.key);audit('approval.create',id);return {approved:true};
  });
  app.post('/api/v1/approvals/pending/:id/reject',{preHandler:requireOwner},async req=>{
-  const entry=waitingRequest(req);entry.rejected=true;audit('approval.reject',entry.toolId);return {rejected:true};
+  const entry=waitingRequest(req);entry.rejected=true;entry.expiresAt=Date.now()+pendingLifetime;audit('approval.reject',entry.toolId);return {rejected:true};
  });
 
  async function invoke(req:FastifyRequest,name:string,args:Record<string,unknown>,approval:unknown,cancel:AbortSignal):Promise<CallToolResult>{

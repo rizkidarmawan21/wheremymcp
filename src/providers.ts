@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { Hub, httpError, type OwnerGuard } from './core.js';
 import { safeFetch, type FetchPolicy } from './gateway/network.js';
 import { RemoteOAuthManager } from './gateway/remote-oauth.js';
+import { forgetConnectionApprovals } from './gateway/pending.js';
 
 type Fetcher=(input:string|URL|Request,init?:RequestInit,policy?:FetchPolicy)=>Promise<Response>;
 type Connection={id:string;provider:string;alias:string;status:string;identity:string;scopes:string;credential:string|null;config:string;expires_at:number|null;created_at:number};
@@ -77,7 +78,7 @@ export class ProviderManager {
     const session=this.hub.db.prepare('SELECT expires_at,last_used FROM session WHERE id=?').get(saved.session_id) as any;
     if(!session || session.expires_at<=Date.now() || session.last_used<Date.now()-this.hub.config.sessionIdleMs)throw httpError(409,'Owner session was revoked or expired during authorization');
     if(current.status!=='pending_consent'||current.credential!==original||this.hub.setting(`oauth_generation:${row.id}`)!==state)throw httpError(409,'Connection was revoked or changed during authorization');
-    this.hub.db.prepare("UPDATE connection SET credential=?,status='connected',identity=?,scopes=?,expires_at=NULL WHERE id=?").run(this.hub.seal(JSON.stringify(next),`connection:${row.id}`),principal,JSON.stringify(granted),row.id);this.ensureNative(row.id);this.hub.audit({principal:'owner',action:'oauth.connected',resource:row.id});return {connection_id:row.id};
+    this.hub.db.prepare("UPDATE connection SET credential=?,status='connected',identity=?,scopes=?,expires_at=NULL WHERE id=?").run(this.hub.seal(JSON.stringify(next),`connection:${row.id}`),principal,JSON.stringify(granted),row.id);forgetConnectionApprovals(this.hub,row.id);this.ensureNative(row.id);this.hub.audit({principal:'owner',action:'oauth.connected',resource:row.id});return {connection_id:row.id};
   }catch(error){if(this.hub.setting(`oauth_generation:${row.id}`)===state)this.hub.db.prepare("UPDATE connection SET status='reauth_required' WHERE id=? AND status='pending_consent'").run(row.id);this.hub.audit({principal:'owner',action:'oauth.callback',resource:row.id,outcome:'deny',detail:'exchange_failed'});if((error as any).statusCode)throw error;throw httpError(400,'OAuth authorization failed');}
  }
  async resolveCredential(id:string):Promise<Credential>{
@@ -165,7 +166,7 @@ export async function registerProviders(app:FastifyInstance,hub:Hub,guard:OwnerG
   if(body.secret){if(config.client_id)credential.client_secret=body.secret;else{credential.secret=body.secret;delete credential.expires_at;}}
   const scopes=body.scopes?JSON.stringify(body.scopes):row.scopes,identity=body.identity??row.identity;
   const status=bindingChanged?'not_configured':body.secret?(config.client_id?'not_configured':'connected'):(config.client_id&&!previous.client_id?'not_configured':row.status);
-  hub.db.transaction(()=>{hub.db.prepare('UPDATE connection SET alias=?,identity=?,scopes=?,config=?,credential=?,status=? WHERE id=?').run(body.alias||row.alias,identity,scopes,JSON.stringify(config),body.secret||bindingChanged?hub.seal(JSON.stringify(credential),`connection:${id}`):row.credential,status,id);hub.db.prepare('DELETE FROM oauth_state WHERE connection_id=?').run(id);})();
+  hub.db.transaction(()=>{hub.db.prepare('UPDATE connection SET alias=?,identity=?,scopes=?,config=?,credential=?,status=? WHERE id=?').run(body.alias||row.alias,identity,scopes,JSON.stringify(config),body.secret||bindingChanged?hub.seal(JSON.stringify(credential),`connection:${id}`):row.credential,status,id);hub.db.prepare('DELETE FROM oauth_state WHERE connection_id=?').run(id);if(body.secret||JSON.stringify(config)!==JSON.stringify(previous))forgetConnectionApprovals(hub,id);})();
   if(body.secret&&!config.client_id)manager.ensureNative(id);hub.audit({principal:'owner',action:body.secret?'connection.rotate':'connection.update',resource:id});return {connection:publicConnection(requireConnection(hub,id))};
  });
  app.delete('/api/v1/connections/:id',route,async(request)=>{

@@ -163,11 +163,84 @@ test('waiting requests are capped per client and in total, and rejected ones kee
  assert.equal(store.add(entry('new','new')),false);
 });
 
-test('redaction hides credentials and keeps what names the target',()=>{
- const {value,redacted}=redactArguments({applicationId:'7f9c24e5-1c2b-4d3a-9e8f-0a1b2c3d4e5f',tokenId:'t-1',max_tokens:100,apiKey:'k1',auth:{user:'u1'},
-  env:'DB_PASSWORD=pw1\nPORT=80\nDATABASE_URL=postgres://app:pw2@db/x',header:'Bearer abcdefgh12345',url:'https://x.test/?token=pw3&id=9',vars:[{name:'API_SECRET',value:'pw4'}]});
+const b64='Q29uZ3JhdHVsYXRpb25zIHlvdSBmb3VuZCB0aGUga2V5IG1hdGVyaWFsIDEyMzQ1';
+const pem=`-----BEGIN PRIVATE KEY-----\n${b64.slice(0,64).padEnd(64,'A')}\nZm9v\n-----END PRIVATE KEY-----`;
+
+test('redaction hides a clean credential token and nothing around it',()=>{
+ const jwt='eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl';
+ const {value,redacted}=redactArguments({applicationId:'7f9c24e5-1c2b-4d3a-9e8f-0a1b2c3d4e5f',password:'hunter2-canary',env:'DB_PASSWORD=pw1abcdefg\nPORT=80\nDATABASE_URL=postgres://app:pw2abcdefg@db/x',
+  header:'Bearer abcdefgh12345',url:'https://x.test/?token=pw3abcdefg&id=9',vars:[{name:'API_SECRET',value:'pw4abcdefg'}],jwt,pem});
  const text=JSON.stringify(value);
- for(const kept of ['7f9c24e5-1c2b-4d3a-9e8f-0a1b2c3d4e5f','t-1','100','PORT=80','postgres://app:','id=9','API_SECRET'])assert.ok(text.includes(kept),kept);
- for(const gone of ['k1','u1','pw1','pw2','pw3','pw4','abcdefgh12345'])assert.ok(!text.includes(gone),gone);
- assert.equal(redacted,true);assert.equal(redactArguments({applicationId:'a'}).redacted,false);
+ for(const kept of ['7f9c24e5-1c2b-4d3a-9e8f-0a1b2c3d4e5f','PORT=80','postgres://app:','@db/x','id=9','API_SECRET','BEGIN PRIVATE KEY','END PRIVATE KEY','Bearer [HIDDEN]'])assert.ok(text.includes(kept),kept);
+ for(const gone of ['hunter2','pw1abc','pw2abc','pw3abc','pw4abc','abcdefgh12345',jwt,'Zm9v'])assert.ok(!text.includes(gone),gone);
+ assert.equal(redacted,true);
+});
+
+test('redaction cannot be used to hide a command or a target from the owner',()=>{
+ for(const args of [
+  {cmd:'AUTH=x; docker volume rm prod'},
+  {cmd:'TOKEN=abc12345; docker volume rm prod'},
+  {cmd:'KEY=abc12345 rm -rf /srv'},
+  {cmd:'-----BEGIN PRIVATE KEY-----\ndocker volume rm prod'},
+  {cmd:'-----BEGIN PRIVATE KEY-----\ndocker volume rm prod\n-----END PRIVATE KEY-----'},
+  {cmd:'-----BEGIN PRIVATE KEY-----\n/var/lib/docker/volumes\n-----END PRIVATE KEY-----'},
+  {cmd:'rm -rf basic /var/lib/docker'},
+  {cmd:'bearer production-database'},
+  {cmd:'curl https://u:x;reboot;@host'},
+  {cmd:'curl https://u:${IFS}rm${IFS}-rf@host'},
+  {cmd:'curl "https://x.test/?a=1&key=${IFS}&&reboot"'},
+  {cmd:'x?key=abc12345;reboot'},
+  {cmd:'sk-prod-database-cluster-01'},
+  {secretsToDelete:['prod-db-password1']},
+  {secret:'prod/db1'},
+  {secret:'production'},
+  {key:'AUTH_DISABLED',value:'true'},
+  {credentials:{name:'prod-db-01',path:'/srv/data1'},secrets:[{id:'prod-db-01'}]},
+  {auth:{database:'customers2024'}},
+  {token:'7f9c24e5-1c2b-4d3a-9e8f-0a1b2c3d4e5f'},
+ ])assert.deepEqual(redactArguments(args),{value:args,redacted:false},JSON.stringify(args));
+});
+
+test('a delete with hidden values cannot be approved from the card; a write can',async t=>{
+ const f=await fixture(t),a=await f.agent('one'),args={applicationId:'app-1',password:'hunter2-canary'};
+ await assert.rejects(a.sdk.callTool({name:f.remove.gateway_name,arguments:args}),/approve it by hand/);
+ const [remove]=await f.waiting();assert.equal(remove.by_hand,true);
+ assert.equal((await f.decide(remove.id,'approve')).statusCode,409);assert.equal(await a.call(args),'approval_required');assert.equal(f.calls(),0);
+ await f.decide(remove.id,'reject');
+ await a.call(args,f.update);const [write]=await f.waiting();assert.equal(write.by_hand,false);assert.equal(write.redacted,true);
+ assert.equal((await f.decide(write.id,'approve')).statusCode,200);assert.equal(await a.call(args,f.update),'success');
+});
+
+test('a wrong approval ID does not queue a second request while an approval exists',async t=>{
+ const f=await fixture(t),a=await f.agent('one'),args={applicationId:'app-1'},wrong={wheremymcp_approval_id:randomUUID()};
+ await a.call(args);const [request]=await f.waiting();await f.decide(request.id,'approve');
+ await assert.rejects(a.sdk.callTool({name:f.remove.gateway_name,arguments:args,_meta:wrong}),/without an ID/);
+ assert.equal((await f.waiting()).length,0);
+ assert.equal(await a.call(args),'success');assert.equal(await a.call(args),'approval_required');assert.equal(f.calls(),1);
+});
+
+test('a rejection lasts its full lifetime from the moment of rejecting',async t=>{
+ const f=await fixture(t),a=await f.agent('one'),args={applicationId:'app-1'};
+ let offset=0;const now=Date.now.bind(Date);t.mock.method(Date,'now',()=>now()+offset);
+ await a.call(args);const [request]=await f.waiting();
+ offset=pendingLifetime-5000;assert.equal((await f.decide(request.id,'reject')).statusCode,200);
+ offset=2*pendingLifetime-10_000;assert.equal(await a.call(args),'approval_rejected');
+ offset=2*pendingLifetime+5000;assert.equal(await a.call(args),'approval_required');
+});
+
+test('a replaced secret drops waiting and given approvals of that account; a rename does not',async t=>{
+ const f=await fixture(t),a=await f.agent('one'),args={applicationId:'app-1'};
+ const {connection}=await f.ok('POST','/api/v1/connections',{provider:'bearer',alias:'account',secret:'first-secret'});
+ await f.ok('PATCH','/api/v1/upstreams/'+f.server.id,{connection_id:connection.id});
+ await f.ok('POST',`/api/v1/upstreams/${f.server.id}/auto-approve-tools`,{trust_server:true});
+ await f.ok('POST',`/api/v1/tools/${f.remove.id}/approve`,{risk:'delete',enabled:true});
+ f.hub.db.prepare('UPDATE profile_grant SET connection_id=?').run(connection.id);
+ await a.call(args);const [first]=await f.waiting();await f.decide(first.id,'approve');
+ await a.call({applicationId:'app-2'});const [second]=await f.waiting();
+ const open=()=>f.hub.db.prepare('SELECT count(*) FROM approval WHERE used_at IS NULL').pluck().get();
+ await f.ok('PATCH','/api/v1/connections/'+connection.id,{alias:'renamed'});
+ assert.equal(open(),1);assert.equal((await f.waiting()).length,1);
+ await f.ok('PATCH','/api/v1/connections/'+connection.id,{secret:'other-account-secret'});
+ assert.equal(open(),0);assert.equal((await f.waiting()).length,0);assert.equal((await f.decide(second.id,'approve')).statusCode,404);
+ assert.equal(await a.call(args),'approval_required');assert.equal(f.calls(),0);
 });
