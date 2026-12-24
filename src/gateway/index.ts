@@ -9,7 +9,7 @@ import {z} from 'zod';
 import type {Hub} from '../core.js';
 import {safeFetch,validateTarget} from './network.js';
 import {listManagementTools,callManagementTool,isManagementTool,isDelegated,verifyOwnerStepUp,assertDelegation} from '../management.js';
-import {isStdio,launchSchema,launchSecrets,ProcessPool,redactSecrets,savedValue,secretReference,StartError,startTimeout,type Launch} from './stdio.js';
+import {isStdio,launchSchema,launchSecrets,metadataSecrets,ProcessPool,redactSecrets,savedValue,secretReference,StartError,startTimeout,type Launch} from './stdio.js';
 import {gatewayToolName} from '../names.js';
 export {safeFetch,validateTarget} from './network.js';
 
@@ -116,6 +116,8 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   // Secret references are not supported yet: refuse them rather than store or run them literally.
   const texts=[b.command,...(Array.isArray(b.args)?b.args:[]),...(env&&typeof env==='object'&&!Array.isArray(env)?Object.values(env):[])];
   if(texts.some(text=>typeof text==='string'&&secretReference.test(text)))fail('secret_reference_unsupported');
+  // The dashboard's placeholder for a saved variable is never a command or an argument.
+  if(b.command===savedValue||(Array.isArray(b.args)&&b.args.includes(savedValue)))fail('saved_value_placeholder');
   // On an edit, null or the saved-value placeholder keeps the stored value of a variable; neither is ever stored as a value.
   if(env&&typeof env==='object'&&!Array.isArray(env))env=Object.fromEntries(Object.entries(env).map(([name,value])=>{
    if(value===null||value===savedValue){if(old&&Object.hasOwn(old.env,name))return [name,old.env[name]];fail('invalid_env');}
@@ -171,10 +173,11 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   const transport=new StreamableHTTPClientTransport(new URL(u.url),{requestInit:{headers:auth.headers,redirect:'manual'},onInsufficientScope:'throw',reconnectionOptions:{maxRetries:0,maxReconnectionDelay:1000,initialReconnectionDelay:1000,reconnectionDelayGrowFactor:1},fetch:(input,init)=>safeFetch(input, {...init,signal:AbortSignal.any([signal,...(init?.signal?[init.signal]:[])])},{allowedPrivateIps:JSON.parse(u.allowed_private_ips),timeoutMs:u.timeout_ms,maxResponseBytes:1_048_576,allowedOrigin:auth.allowedOrigin})});
   try{try{await client.connect(transport,{signal,timeout:u.timeout_ms});}catch(error){const status=(error as {status?:number;statusCode?:number}).status??(error as {statusCode?:number}).statusCode;if(status===401||status===403)fail('upstream_auth_required',403);throw Object.assign(new Error('upstream_connect_failure'),{upstream_id:u.id});}return await work(client,[auth.secret]);}finally{await client.close().catch(()=>{});}
  }
- async function refresh(u:Upstream,req:FastifyRequest):Promise<{tools_count:number;names:string[]}>{
-  // A command server is not started while the gateway is stopped or the server is disabled.
+ // `reenable` is the owner's explicit enable of a disabled command server (auto-approve); a plain refresh does not start it.
+async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?:boolean}={}):Promise<{tools_count:number;names:string[]}>{
+  // A command server is not started while the gateway is stopped, or while it is disabled and not explicitly enabled.
   if(isStdio(u.url)&&stopped())fail('gateway_stopped',403);
-  if(isStdio(u.url)&&u.status==='disabled')fail('upstream_disabled',403);
+  if(isStdio(u.url)&&u.status==='disabled'&&!reenable)fail('upstream_disabled',403);
   const release=lock(u);const signal=AbortSignal.timeout(isStdio(u.url)?startTimeout+u.timeout_ms:u.timeout_ms);let authorityLost=false;try{
    const native=(hub as NativeHub);
    const {tools,version,secrets}:{tools:Tool[];version:unknown;secrets:string[]}=u.url.startsWith('native://')?{tools:await cancellable(native.nativeTools!(u.connection_id!),signal) as Tool[],version:{name:'unifymcp-native',version:'1'},secrets:[]}:await connected(u,signal,async (client,known)=>{
@@ -184,7 +187,8 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
      tools.push(...result.tools);if(tools.length>maxTools)fail('too_many_tools');
      cursor=result.nextCursor;if(!cursor)break;if(cursors.has(cursor)||page===7)fail('invalid_pagination');cursors.add(cursor);
     }
-    return {tools,version:client.getServerVersion(),secrets:known.filter(secret=>secret.length>=8)};
+    // Plain variables may be echoed by tools legitimately; only credentials are kept out of descriptions and names.
+    return {tools,version:client.getServerVersion(),secrets:isStdio(u.url)?metadataSecrets(launchOf(u)):known.filter(secret=>secret.length>=8)};
    });
    if(tools.length>maxTools)fail('too_many_tools');
    const seen=new Set<string>();
@@ -209,7 +213,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
     for(const {tool,metadata,fingerprint}of validated){
      const old=existing.find(t=>t.name===tool.name);
      if(!old){const id=randomUUID();const gatewayName=gatewayToolName(u.id,current.name,tool.name,name=>!!hub.db.prepare('SELECT 1 FROM tool WHERE gateway_name=?').get(name));hub.db.prepare('INSERT INTO tool(id,upstream_id,name,gateway_name,description,input_schema,annotations,fingerprint,approved_fingerprint,risk,enabled) VALUES(?,?,?,?,?,?,?,?,NULL,?,0)').run(id,u.id,tool.name,gatewayName,metadata.description,JSON.stringify(metadata.input_schema),JSON.stringify(metadata.annotations),fingerprint,'unreviewed');}
-     else if(old.fingerprint!==fingerprint||(imported&&!sameMetadata(old,metadata))){const previous=old.approved_fingerprint===old.fingerprint?JSON.stringify({description:old.description,input_schema:JSON.parse(old.input_schema),annotations:JSON.parse(old.annotations),fingerprint:old.fingerprint}):old.previous_metadata;hub.db.prepare('UPDATE tool SET description=?,input_schema=?,annotations=?,fingerprint=?,enabled=0,previous_metadata=? WHERE id=?').run(metadata.description,JSON.stringify(metadata.input_schema),JSON.stringify(metadata.annotations),fingerprint,previous,old.id);audit('tool.drift',old.id,'quarantined','metadata_changed');
+     else if(old.fingerprint!==fingerprint||(imported&&!sameMetadata(old,metadata))){const previousValue=old.approved_fingerprint===old.fingerprint?{description:old.description,input_schema:JSON.parse(old.input_schema),annotations:JSON.parse(old.annotations),fingerprint:old.fingerprint}:(old.previous_metadata==null?null:JSON.parse(old.previous_metadata));const previous=previousValue==null?null:JSON.stringify(redact(previousValue,secrets));hub.db.prepare('UPDATE tool SET description=?,input_schema=?,annotations=?,fingerprint=?,enabled=0,previous_metadata=? WHERE id=?').run(metadata.description,JSON.stringify(metadata.input_schema),JSON.stringify(metadata.annotations),fingerprint,previous,old.id);audit('tool.drift',old.id,'quarantined','metadata_changed');
       }
      // Whatever an imported file chose (risk, grants) is dropped on the first live refresh, even when the metadata matches.
      if(old&&imported){hub.db.prepare("UPDATE tool SET risk='unreviewed',approved_fingerprint=NULL,enabled=0 WHERE id=?").run(old.id);hub.db.prepare('DELETE FROM profile_grant WHERE tool_id=?').run(old.id);}
@@ -254,7 +258,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   const original=getUpstream(identifier(req));
   // A delegated caller cannot turn a server the owner disabled back on.
   if(original.status==='disabled'&&isDelegated(req))fail('owner_required_for_disabled_server',403);
-  const discovery=await refresh(original,req);
+  const discovery=await refresh(original,req,{reenable:!isDelegated(req)});
   if(!discovery.names.length)fail('no_current_tools_discovered',409);
   const names=new Set(discovery.names),riskCounts={read:0,write:0,delete:0};let approved=0;
   hub.db.transaction(()=>{
@@ -300,7 +304,8 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
   const rebound=urlChanged||connectionChanged||launchChanged;
   // Trust covers one endpoint and account, or one command; a new one starts with approvals again.
   const policy=b.write_policy??(rebound?'approve':u.write_policy);
-  const status=rebound||allowedChanged?'registered':getUpstream(u.id).status;
+  // A disabled server stays disabled through an edit; only its owner enables it again.
+  const status=u.status==='disabled'?'disabled':rebound||allowedChanged?'registered':getUpstream(u.id).status;
   assertDelegation(hub,req);
   hub.db.prepare('UPDATE upstream SET name=?,url=?,connection_id=?,status=?,allowed_private_ips=?,timeout_ms=?,write_policy=? WHERE id=?').run(name,url,connectionId??null,status,JSON.stringify(allowed),timeout,policy,u.id);
   if(launchChanged){hub.db.prepare('UPDATE upstream SET launch=? WHERE id=?').run(launch,u.id);audit('upstream.command',u.id);}

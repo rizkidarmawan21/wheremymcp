@@ -11,7 +11,7 @@ import {createApp} from '../src/app.js';
 import {exportConfig,importConfig,rotateMasterKey} from '../src/backup.js';
 import {loadConfig} from '../src/config.js';
 import {Hub} from '../src/core.js';
-import {hideSecretTail,redactSecrets,savedValue,secretArgs} from '../src/gateway/stdio.js';
+import {hideSecretTail,metadataSecrets,redactSecrets,savedValue,secretArgs} from '../src/gateway/stdio.js';
 
 const password='Correct-horse.battery/staple-2026',secret='stdio-secret-canary',script=fileURLToPath(new URL('./fixtures/stdio-server.mjs',import.meta.url));
 const alive=(pid:number)=>{try{process.kill(pid,0);return true;}catch{return false;}};
@@ -151,7 +151,7 @@ test('refresh does not start a disabled or stopped command server, and a delegat
  await f.ok('POST',`upstreams/${server.id}/auto-approve-tools`,{trust_server:true});
  await f.ok('POST',`upstreams/${server.id}/disable`);
  const disabled=await f.send('POST',`upstreams/${server.id}/refresh`);
- assert.equal(disabled.statusCode,403);assert.equal(disabled.json().message,'upstream_disabled');
+ assert.equal(disabled.statusCode,403);assert.match(disabled.json().message,/This MCP server is disabled/);
  const manager=await f.connect(['write']);
  const delegated=await manager.callTool({name:'wheremymcp_manage_server_auto_approve',arguments:{id:server.id,trust_server:true}}).catch(error=>({isError:true,error}));
  assert.equal(delegated.isError,true);
@@ -178,3 +178,59 @@ test('the saved-value placeholder keeps a stored variable and is never stored; u
  assert.equal(reference.statusCode,400);assert.equal(reference.json().message,'secret_reference_unsupported');
  assert.equal(f.starts().length,0);assert.equal(stored().env.API_TOKEN,secret);
 });
+
+test('plain redaction helpers: overlaps are merged, arguments with userinfo or bearer values count, plain variables do not',()=>{
+ assert.equal(redactSecrets('abcdefghij',['abcdefgh','cdefghij']),'[REDACTED]');
+ assert.deepEqual(secretArgs(['https://user:pw-canary-12@example.com/mcp','Bearer tok-canary-123456']),['user:pw-canary-12','pw-canary-12','tok-canary-123456']);
+ assert.deepEqual(metadataSecrets({command:'node',args:[],env:{TOOLSET:'save_note',API_TOKEN:'abcdefgh1234'}} as any),['abcdefgh1234']);
+});
+
+test('owner auto-approve enables a disabled command server again; a plain refresh and a stopped gateway do not',async t=>{
+ const f=await fixture(t),server=await f.add();
+ await f.ok('POST',`upstreams/${server.id}/auto-approve-tools`,{trust_server:true});
+ await f.ok('POST',`upstreams/${server.id}/disable`);
+ assert.equal((await f.send('POST',`upstreams/${server.id}/refresh`)).statusCode,403,'A plain refresh does not start it');
+ await f.ok('POST','emergency-stop',{enabled:true});
+ assert.equal((await f.send('POST',`upstreams/${server.id}/auto-approve-tools`,{trust_server:true})).statusCode,403);
+ await f.ok('POST','emergency-stop',{enabled:false});
+ assert.equal((await f.ok('POST',`upstreams/${server.id}/auto-approve-tools`,{trust_server:true})).approved,3);
+ assert.equal(f.hub.db.prepare('SELECT status FROM upstream WHERE id=?').pluck().get(server.id),'active');
+});
+
+test('plain variables may hold any text: a variable value named like a tool does not reject it',async t=>{
+ const f=await fixture(t),server=await f.add({env:{TOOLSET:'save_note'}});
+ assert.equal((await f.ok('POST',`upstreams/${server.id}/refresh`)).tools_count,3);
+ assert.deepEqual(f.hub.db.prepare('SELECT name FROM tool WHERE upstream_id=? ORDER BY name').pluck().all(server.id),['crash','inspect','save_note']);
+});
+
+test('an edit of a disabled server keeps it disabled',async t=>{
+ const f=await fixture(t);
+ const remote=(await f.ok('POST','upstreams',{name:'Remote',url:'http://127.0.0.1:9/mcp',allowed_private_ips:['127.0.0.1']})).upstream;
+ await f.ok('POST',`upstreams/${remote.id}/disable`);
+ await f.ok('PATCH',`upstreams/${remote.id}`,{url:'http://127.0.0.1:10/mcp'});
+ assert.deepEqual(f.hub.db.prepare('SELECT url,status FROM upstream WHERE id=?').get(remote.id),{url:'http://127.0.0.1:10/mcp',status:'disabled'});
+});
+
+test('stored previous metadata is redacted as well',async t=>{
+ const f=await fixture(t),server=await f.add();
+ await f.ok('POST',`upstreams/${server.id}/auto-approve-tools`,{trust_server:true});
+ f.hub.db.prepare("UPDATE tool SET description=?,fingerprint='stale',approved_fingerprint='stale' WHERE upstream_id=? AND name='inspect'").run(`old text ${secret}`,server.id);
+ await f.ok('POST',`upstreams/${server.id}/refresh`);
+ const previous=String(f.hub.db.prepare("SELECT previous_metadata FROM tool WHERE upstream_id=? AND name='inspect'").pluck().get(server.id));
+ assert.match(previous,/old text \[REDACTED\]/);assert.equal(previous.includes(secret),false);
+});
+
+test('a long log cut keeps a secret that straddles the cut hidden',async t=>{
+ const f=await fixture(t),noisy=await f.add({name:'Noisy',args:[script,'--noisy']});
+ const failed=await f.send('POST',`upstreams/${noisy.id}/refresh`);
+ assert.equal(failed.statusCode,502);assert.match(failed.body,/\[REDACTED\]/);
+ assert.equal(failed.body.includes('stdio-secret'),false);
+});
+
+test('a placeholder for a saved variable is refused as a command or an argument',async t=>{
+ const f=await fixture(t),server=await f.add();
+ assert.equal((await f.send('POST','upstreams',{name:'x',command:savedValue,password})).statusCode,400);
+ assert.equal((await f.send('PATCH',`upstreams/${server.id}`,{args:[script,savedValue],password})).statusCode,400);
+ assert.equal(f.starts().length,0);
+});
+

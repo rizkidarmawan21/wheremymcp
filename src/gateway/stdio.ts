@@ -14,17 +14,35 @@ export const savedValue='<saved value>';
 export const secretReference=/\$\{\s*secret\s*:/i;
 const credentialName=/(token|secret|passw|pwd|key|auth|credential)/i;
 const opaqueWord=/^[A-Za-z0-9_+-]{32,}$/;
-/** Arguments that look like credentials: `--token=value`, `--password value`, or one long opaque word. */
+const userinfo=/^[a-z][a-z0-9+.-]*:\/\/([^/@\s]+)@/i;
+const bearer=/\b(?:Bearer|Basic|Token)\s+(\S+)/gi;
+/** Values of arguments that look like credentials: `--token=value`, `--password value`, a long opaque word, `https://user:pass@host`, or `Bearer value`. */
 export const secretArgs=(args:string[]):string[]=>args.flatMap((arg,index)=>{
  const split=arg.indexOf('=');
- if(split>=0&&credentialName.test(arg.slice(0,split)))return [arg.slice(split+1)];
- if(arg.startsWith('-')&&credentialName.test(arg)&&index+1<args.length)return [args[index+1]!];
- return opaqueWord.test(arg)?[arg]:[];
+ const found:string[]=[];
+ if(split>=0&&credentialName.test(arg.slice(0,split)))found.push(arg.slice(split+1));
+ if(arg.startsWith('-')&&!arg.includes('=')&&credentialName.test(arg)&&index+1<args.length)found.push(args[index+1]!);
+ if(opaqueWord.test(arg))found.push(arg);
+ const credentials=userinfo.exec(arg);
+ if(credentials)found.push(credentials[1]!,...credentials[1]!.split(':').slice(1));
+ for(const match of arg.matchAll(bearer))found.push(match[1]!);
+ return found;
 });
 /** Values that must not reach a client; short ones, such as "true", would only garble answers. */
 export const launchSecrets=(launch:Launch)=>[...Object.values(launch.env),...secretArgs(launch.args)].filter(value=>value.length>=8);
-/** Replaces every complete occurrence, longest first, so an overlapping shorter secret cannot leave a tail. */
-export const redactSecrets=(text:string,secrets:string[]):string=>[...secrets].sort((a,b)=>b.length-a.length).reduce((out,secret)=>secret?out.split(secret).join('[REDACTED]'):out,text);
+/** What tool descriptions, names and stored metadata must not show: credential-named variables and credential-looking arguments only. */
+export const metadataSecrets=(launch:Launch)=>[...Object.entries(launch.env).filter(([name])=>credentialName.test(name)).map(([,value])=>value),...secretArgs(launch.args)].filter(value=>value.length>=8);
+/** Replaces every occurrence. Overlapping matches are merged first, so no part of an overlap is left showing. */
+export const redactSecrets=(text:string,secrets:string[]):string=>{
+ const ranges:[number,number][]=[];
+ for(const secret of secrets)if(secret){for(let at=text.indexOf(secret);at>=0;at=text.indexOf(secret,at+1))ranges.push([at,at+secret.length]);}
+ ranges.sort((a,b)=>a[0]-b[0]);
+ const merged:[number,number][]=[];
+ for(const [start,end] of ranges){const last=merged[merged.length-1];if(last&&start<=last[1])last[1]=Math.max(last[1],end);else merged.push([start,end]);}
+ let out='',position=0;
+ for(const [start,end] of merged){out+=text.slice(position,start)+'[REDACTED]';position=end;}
+ return out+text.slice(position);
+};
 /** Hides a secret that is still arriving at the end of the text, where its first characters would show. */
 export const hideSecretTail=(text:string,secrets:string[]):string=>{
  let out=text;
@@ -74,13 +92,14 @@ export class ProcessPool{
   const client=new Client({name:'wheremymcp',version:'0.1.0'},{inputRequired:{autoFulfill:false},versionNegotiation:{mode:'legacy'},listMaxPages:8});
   const entry:Entry={sealed,client,ready:undefined!,running:0,lastUsed:Date.now(),log:''};
   const secrets=launchSecrets(launch);
-  // Secrets are replaced before the log is cut, so a cut never leaves part of one.
-  transport.stderr!.on('data',(chunk:Buffer)=>{entry.log=redactSecrets(entry.log+chunk.toString('utf8'),secrets).slice(-logSize);});
+  // The buffer keeps the longest secret more than the output needs, so a secret that is still arriving is never cut in two.
+  const keep=logSize+Math.max(0,...secrets.map(secret=>secret.length));
+  transport.stderr!.on('data',(chunk:Buffer)=>{entry.log=redactSecrets(entry.log+chunk.toString('utf8'),secrets).slice(-keep);});
   const forget=()=>{if(this.entries.get(id)===entry)this.entries.delete(id);};
   client.onclose=forget;
   entry.ready=client.connect(transport,{timeout:startTimeout}).then(()=>client,async error=>{
    forget();await client.close().catch(()=>{});
-   const reason=(error as NodeJS.ErrnoException).code==='ENOENT'?`Command not found: ${launch.command}`:hideSecretTail(redactSecrets(entry.log.trim(),secrets),secrets)||'The process stopped or did not answer.';
+   const reason=(error as NodeJS.ErrnoException).code==='ENOENT'?`Command not found: ${launch.command}`:hideSecretTail(redactSecrets(entry.log,secrets),secrets).slice(-logSize).trim()||'The process stopped or did not answer.';
    throw new StartError(redactSecrets(reason,secrets));
   });
   entry.ready.catch(()=>{});

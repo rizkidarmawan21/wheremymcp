@@ -4,6 +4,11 @@ import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 
 // A server that is started by its command. FIXTURE_LOG records every start.
 if (process.env.FIXTURE_LOG) appendFileSync(process.env.FIXTURE_LOG, `${process.pid}\n`);
+if (process.argv.includes('--noisy')) {
+  // Long output with the secret across the point where the log view is cut.
+  process.stderr.write(`${'x'.repeat(100)}${process.env.API_TOKEN}${'z'.repeat(1990)}`);
+  process.exit(1);
+}
 if (process.argv.includes('--broken')) {
   process.stderr.write(`Cannot log in with ${process.env.API_TOKEN}`);
   process.exit(1);
