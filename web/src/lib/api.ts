@@ -86,8 +86,8 @@ export interface Query<T> {
   reload: () => Promise<void>
 }
 
-/** Loads a view's data once and again on `reload`, keeping the old data on screen meanwhile. */
-export function useQuery<T>(load: () => Promise<T>): Query<T> {
+/** Loads a view's data once and again on `reload`, keeping the old data on screen meanwhile. `quiet` leaves a failed reload to the page. */
+export function useQuery<T>(load: () => Promise<T>, { quiet = false } = {}): Query<T> {
   const [state, setState] = useState<{ data?: T; error?: Error; loading: boolean }>({ loading: true })
   const latest = useRef(load)
   latest.current = load
@@ -102,10 +102,10 @@ export function useQuery<T>(load: () => Promise<T>): Query<T> {
       loaded.current = true
       setState({ data, loading: false })
     } catch (error) {
-      if (id === run.current && loaded.current) toast.error((error as Error).message)
+      if (id === run.current && loaded.current && !quiet) toast.error((error as Error).message)
       if (id === run.current) setState((previous) => ({ ...previous, error: error as Error, loading: false }))
     }
-  }, [])
+  }, [quiet])
   useEffect(() => {
     void reload()
     return () => {

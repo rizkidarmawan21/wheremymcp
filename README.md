@@ -21,7 +21,7 @@ Development release. Review the [current limitations](#current-limitations) befo
 | Profiles and clients | Select whole MCP servers or all available tools for a profile. Exact tools and account bindings stay enforced. Issue, rotate, expire or revoke client tokens. |
 | Multiple accounts | Keep account connections under distinct aliases and stable IDs, with encrypted provider credentials. |
 | Write policy | Let write tools of a trusted server run directly, or require approval for each call. Delete tools always need approval. |
-| Approvals | Authorize one call for one client, one tool and one exact argument object. |
+| Approvals | Approve or reject a blocked call with one click; each approval covers one client, one tool and one exact argument object, once. |
 | Management MCP | Optionally enable Read/Write/Delete administration on a client token. The same `/mcp` connection serves provider and management tools. |
 | Owner dashboard | Manage connections, servers, grants, clients, skills, MFA, audit events and backups. |
 | Backup and portability | Create and download encrypted backups, restore offline, and preview credential-free configuration imports. |
@@ -77,7 +77,7 @@ Log in and enable authenticator MFA under **Security**. Owner claim closes boots
 4. Under **Agent clients**, choose **Connect an agent**. Save the token when it appears, and copy the configuration for your agent.
 5. Set the token as `WHEREMYMCP_TOKEN` in the client's environment and connect to `/mcp`.
 
-Delete calls always need approval under **Approvals**. Write calls need it too, unless the server lets write tools run directly. Pass the returned approval ID as `_meta.wheremymcp_approval_id` on the tool call. See [gateway compatibility](docs/compatibility/gateway.md) for protocol details and limits.
+Delete calls always need approval under **Approvals**. Write calls need it too, unless the server lets write tools run directly. A blocked call appears there by itself: approve it, then ask the agent to repeat the same call. See [gateway compatibility](docs/compatibility/gateway.md) for protocol details and limits.
 
 ## Connect an agent
 

@@ -14,7 +14,7 @@ The dashboard is a React application in `web/`, built with Vite, Tailwind CSS an
 | Skills | Preview, import, review, approve and delete skill files. Installing them remains a CLI operation. |
 | Agent clients | One token per agent, shown once; configuration for Claude Code, Codex, OpenCode, Pi, Hermes, Cursor and Gemini CLI; optional expiry; management access; replace or revoke. Earlier separate management tokens are listed below when present. See [management setup](management-mcp.md). |
 | Profiles | Choose whole servers or single tools; copy; delete with a replacement for its clients. |
-| Approvals | Approve one exact call and get its ID for `_meta.wheremymcp_approval_id`. |
+| Approvals | Blocked calls appear by themselves with client, server, tool, risk and arguments; approve or reject each one. A form approves a call by hand. |
 | Audit log | Filter by action, result, client, resource, profile, account and time; cursor pagination. Events never contain tool arguments or results. |
 | Backups | Create and download encrypted backups; export and import the credential-free configuration. |
 | Security | Two-step login, password, recovery codes, emergency stop. |
@@ -24,6 +24,15 @@ The dashboard is a React application in `web/`, built with Vite, Tailwind CSS an
 Unsupported providers are not offered. OAuth consent remains an external provider flow, with the provider hostname and requested scopes visible before leaving the instance. Broad Google Drive scopes require `broad_scope_acknowledged` under **Other settings** and provider verification. Account names match the server's letters/digits/dot/underscore/hyphen format.
 
 Native GitHub/Google/Slack connections expose native provider tools. A remote MCP OAuth connection instead asks for the OAuth client ID, the issuer and the MCP server URL; the dashboard derives `config.allowed_origin` from that URL. The URLs must be the exact HTTPS values expected by the remote service. BYO client secret is optional for a public OAuth client. After provider consent, register the remote MCP URL separately and select the stable remote OAuth connection. No remote server is registered automatically.
+
+## Waiting calls
+
+When an agent makes a call that needs approval, the page lists it within a few seconds. **Approve** allows that client to run that tool with those arguments once, within 5 minutes; the agent repeats the same call. **Reject** answers repeats with `approval_rejected` until the request expires.
+
+- A request is dropped after 10 minutes, on a restart, on emergency stop, and when the client, its access, the tool or the server changed since the call.
+- One client can hold 10 requests and the instance 50. Rejected requests count until they expire.
+- Arguments over 16 KiB are not listed; approve such a call by hand.
+- Values that look like credentials are shown as `[HIDDEN]` and the card says so. Detection is by argument name and known token formats, so it cannot find every secret.
 
 ## Request and rendering boundaries
 

@@ -24,11 +24,11 @@ Provider listing and invocation enforce the current client, profile, exact tool/
 
 The same `/mcp` connection can expose owner-enabled `wheremymcp_manage_*` tools using the client's management scopes. They share the token lifecycle but use separate configuration permissions rather than provider profile grants. Management remains available during a provider emergency stop. Combined discovery retains 64-tool pagination. Existing imported provider names are preserved; built-in collisions receive an available `_builtin_N` alias. See [Management MCP](../management-mcp.md).
 
-Deletes, and writes on servers whose write policy is `approve`, require an owner-created approval bound to client ID, tool ID and canonical argument hash. The approval expires within 300 seconds, is atomically consumed immediately before dispatch and cannot be reused. With write policy `allow`, writes run directly under the client's grant. The gateway never retries calls. A write that times out or loses its connection returns `outcome_unknown`, because it may have changed the remote provider.
+Deletes, and writes on servers whose write policy is `approve`, require an owner-created approval bound to client ID, tool ID and canonical argument hash. A call without one is recorded in memory for the owner to approve or reject; the client then repeats the same call, with no approval ID. A client may still name an approval in `_meta.wheremymcp_approval_id`, and only that one is then used. The approval expires within 300 seconds, is atomically consumed immediately before dispatch and cannot be reused. With write policy `allow`, writes run directly under the client's grant. The gateway never retries calls. A write that times out or loses its connection returns `outcome_unknown`, because it may have changed the remote provider.
 
 Five consecutive outages or timeouts pause a server for 30 seconds, then one trial call decides whether it resumes. An error answered by the server itself does not count. A failed refresh leaves an active server active.
 
-Failed calls return JSON-RPC error -32000 with a stable `data.code`: `tool_unavailable`, `approval_required`, `invalid_arguments`, `server_busy`, `server_unavailable`, `server_auth_required`, `timeout`, `response_too_large`, `outcome_unknown`, `gateway_stopped`, `upstream_error` or `cancelled`.
+Failed calls return JSON-RPC error -32000 with a stable `data.code`: `tool_unavailable`, `approval_required`, `approval_rejected`, `invalid_arguments`, `server_busy`, `server_unavailable`, `server_auth_required`, `timeout`, `response_too_large`, `outcome_unknown`, `gateway_stopped`, `upstream_error` or `cancelled`.
 
 ## Limits and outbound network policy
 

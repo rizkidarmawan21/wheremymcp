@@ -32,7 +32,7 @@ const areas = [
     pages: [
       { href: "#clients", name: "Agent clients", text: "One entry per agent. Replace or revoke its token here." },
       { href: "#profiles", name: "Profiles", text: "Sets of tools. Default is enough until two agents need different tools." },
-      { href: "#approvals", name: "Approvals", text: "Calls that wait for your yes. Each approval covers one exact call." },
+      { href: "#approvals", name: "Approvals", text: "Blocked calls appear here for you to approve or reject. Each approval covers one exact call." },
     ],
   },
   {
@@ -47,7 +47,7 @@ const areas = [
 ]
 const problems = [
   { name: "The agent does not see a tool", text: "Check that the server is active, that the tool is enabled, and that the agent's profile includes it. Then reload the MCP connection in the agent." },
-  { name: "A call needs approval", text: "The agent gets an approval ID. Approve the call under Approvals, then ask the agent to try again with that ID." },
+  { name: "A call needs approval", text: "The call appears under Approvals. Approve it, then ask the agent to repeat the same call." },
   { name: "A server shows an error", text: "Choose Refresh tool list in its menu to see the reason. An expired account is replaced under Accounts." },
   { name: "The agent cannot log in", text: "Its token may be missing, expired or revoked. Choose Replace token in the menu of that client and set the new one in the agent." },
 ]

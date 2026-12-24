@@ -85,6 +85,18 @@ export interface AuditEvent {
   account_id?: string | null
   account_alias?: string | null
 }
+export interface PendingCall {
+  id: string
+  client: string
+  server: string
+  tool: string
+  risk: Risk
+  /** JSON text, with credential-looking values already replaced by the gateway. */
+  arguments: string
+  redacted: boolean
+  created_at: number
+  expires_at: number
+}
 export interface Overview {
   counts: Record<string, number>
   emergency_stop: boolean

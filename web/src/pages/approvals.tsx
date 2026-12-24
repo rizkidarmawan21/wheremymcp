@@ -1,14 +1,119 @@
+import { useEffect, useRef, useState } from "react"
 import { StampIcon } from "lucide-react"
 
 import { useDialogs } from "@/components/dialogs"
 import { Form } from "@/components/form"
-import { EmptyState, Load, PageHeader } from "@/components/page"
+import { ActionButton, Code, Details, EmptyState, Load, PageHeader } from "@/components/page"
 import { SaveSecret } from "@/components/secret"
-import { Card, CardContent } from "@/components/ui/card"
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { useQuery, v1 } from "@/lib/api"
-import { serverReady, type Client, type Server, type Tool } from "@/lib/types"
+import { formatAgo } from "@/lib/format"
+import { serverReady, type Client, type PendingCall, type Server, type Tool } from "@/lib/types"
 
 export function ApprovalsPage() {
+  return (
+    <>
+      <PageHeader description="Calls that an agent may not make on its own wait here. Delete tools always need your approval; write tools do unless their server lets them run directly." />
+      <WaitingCalls />
+      <Details summary="Approve a call by hand">
+        <ManualApproval />
+      </Details>
+    </>
+  )
+}
+
+const refreshMs = 3000
+
+function WaitingCalls() {
+  const query = useQuery(async () => (await v1<{ requests: PendingCall[] }>("approvals/pending")).requests, { quiet: true })
+  const { reload } = query
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>
+    let stopped = false
+    const next = () => {
+      timer = setTimeout(async () => {
+        if (document.visibilityState === "visible") await reload()
+        if (!stopped) next()
+      }, refreshMs)
+    }
+    next()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  }, [reload])
+  // A call that leaves the list keeps its place, so no button moves under the pointer onto another call.
+  const seen = useRef(new Map<string, PendingCall>())
+  const [decided, setDecided] = useState<Record<string, string>>({})
+  for (const call of query.data ?? []) seen.current.set(call.id, call)
+  const waiting = new Set((query.data ?? []).map((call) => call.id))
+
+  const decide = async (call: PendingCall, action: "approve" | "reject") => {
+    await v1(`approvals/pending/${call.id}/${action}`, "POST")
+    setDecided((previous) => ({
+      ...previous,
+      [call.id]: action === "approve" ? "Approved. Ask the agent to repeat the same call within 5 minutes." : "Rejected.",
+    }))
+    await reload()
+  }
+
+  return (
+    <Load query={query}>
+      {() => (
+        <div className="max-w-3xl space-y-4" aria-live="polite">
+          {query.error && (
+            <Alert variant="destructive">
+              <AlertDescription>This list is not refreshing: {query.error.message}</AlertDescription>
+            </Alert>
+          )}
+          {seen.current.size === 0 && (
+            <EmptyState
+              icon={<StampIcon />}
+              title="No call is waiting"
+              description="When an agent makes a call that needs your approval, it appears here by itself."
+            />
+          )}
+          {[...seen.current.values()].map((call) => {
+            const open = waiting.has(call.id) && !decided[call.id]
+            return (
+              <Card key={call.id} role="group" aria-label={`${call.client}: ${call.server} ${call.tool}`}>
+                <CardHeader>
+                  <CardTitle className="flex flex-wrap items-center gap-2 wrap-anywhere">
+                    {call.server}: {call.tool}
+                    <Badge variant={call.risk === "delete" ? "destructive" : "outline"}>{call.risk === "delete" ? "Delete" : "Write"}</Badge>
+                  </CardTitle>
+                  <CardDescription className="wrap-anywhere">
+                    From {call.client}, {formatAgo(call.created_at)}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <Code value={call.arguments} />
+                  {call.redacted && <p className="text-sm text-warning">Some values look like secrets and are shown as [HIDDEN]. The call sends the real values.</p>}
+                  {open ? (
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <ActionButton variant="outline" action={() => decide(call, "reject")}>
+                        Reject
+                      </ActionButton>
+                      <ActionButton variant={call.risk === "delete" ? "destructive" : "default"} action={() => decide(call, "approve")}>
+                        Approve
+                      </ActionButton>
+                    </div>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">{decided[call.id] ?? "No longer waiting. It expired, was decided elsewhere or access changed."}</p>
+                  )}
+                </CardContent>
+              </Card>
+            )
+          })}
+        </div>
+      )}
+    </Load>
+  )
+}
+
+function ManualApproval() {
   const { open } = useDialogs()
   const query = useQuery(async () => {
     const [clients, tools, servers] = await Promise.all([v1<{ clients: Client[] }>("clients"), v1<{ tools: Tool[] }>("tools"), v1<{ upstreams: Server[] }>("upstreams")])
@@ -19,43 +124,40 @@ export function ApprovalsPage() {
     }
   })
   return (
-    <>
-      <PageHeader description="Allow one exact call that an agent may not make on its own. Delete tools always need this; write tools do unless their server lets them run directly." />
-      <Load query={query}>
-        {({ clients, tools }) =>
-          clients.length && tools.length ? (
-            <Card className="max-w-2xl">
-              <CardContent>
-                <Form
-                  submit="Approve this call"
-                  fields={[
-                    { name: "client_id", label: "Client", type: "select", required: true, options: clients.map((client) => ({ value: client.id, label: client.name })) },
-                    { name: "tool_id", label: "Tool", type: "select", required: true, options: tools.map((tool) => ({ value: tool.id, label: `${tool.upstream_name}: ${tool.name}` })) },
-                    { name: "arguments", label: "Arguments (JSON)", type: "json", required: true, value: {}, hint: "Copy them from the agent. The approval works only for exactly these values." },
-                    { name: "ttl_seconds", label: "Valid for (seconds)", type: "number", required: true, value: 120, min: 1, max: 300 },
-                  ]}
-                  onSubmit={async (data) => {
-                    if (!data.arguments || typeof data.arguments !== "object" || Array.isArray(data.arguments)) throw new Error("Arguments must be a JSON object.")
-                    const { approval_id } = await v1<{ approval_id: string }>("approvals", "POST", data)
-                    open({
-                      title: "Call approved",
-                      description: "Give this ID to the agent. It must send it as wheremymcp_approval_id in the _meta field of the call.",
-                      sticky: true,
-                      body: <SaveSecret value={approval_id} copy="Copy ID" />,
-                    })
-                  }}
-                />
-              </CardContent>
-            </Card>
-          ) : (
-            <EmptyState
-              icon={<StampIcon />}
-              title="Nothing needs approval"
-              description={clients.length ? "No enabled tool needs approval for each call." : "Connect an agent first."}
-            />
-          )
-        }
-      </Load>
-    </>
+    <Load query={query}>
+      {({ clients, tools }) =>
+        clients.length && tools.length ? (
+          <Card className="max-w-2xl">
+            <CardContent>
+              <Form
+                submit="Approve this call"
+                fields={[
+                  { name: "client_id", label: "Client", type: "select", required: true, options: clients.map((client) => ({ value: client.id, label: client.name })) },
+                  { name: "tool_id", label: "Tool", type: "select", required: true, options: tools.map((tool) => ({ value: tool.id, label: `${tool.upstream_name}: ${tool.name}` })) },
+                  { name: "arguments", label: "Arguments (JSON)", type: "json", required: true, value: {}, hint: "Copy them from the agent. The approval works only for exactly these values." },
+                  { name: "ttl_seconds", label: "Valid for (seconds)", type: "number", required: true, value: 120, min: 1, max: 300 },
+                ]}
+                onSubmit={async (data) => {
+                  if (!data.arguments || typeof data.arguments !== "object" || Array.isArray(data.arguments)) throw new Error("Arguments must be a JSON object.")
+                  const { approval_id } = await v1<{ approval_id: string }>("approvals", "POST", data)
+                  open({
+                    title: "Call approved",
+                    description: "Ask the agent to repeat the call. A client that sends IDs can pass this one as wheremymcp_approval_id in the _meta field.",
+                    sticky: true,
+                    body: <SaveSecret value={approval_id} copy="Copy ID" />,
+                  })
+                }}
+              />
+            </CardContent>
+          </Card>
+        ) : (
+          <EmptyState
+            icon={<StampIcon />}
+            title="Nothing needs approval"
+            description={clients.length ? "No enabled tool needs approval for each call." : "Connect an agent first."}
+          />
+        )
+      }
+    </Load>
   )
 }

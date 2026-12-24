@@ -11,6 +11,7 @@ import {safeFetch,validateTarget} from './network.js';
 import {listManagementTools,callManagementTool,isManagementTool,isDelegated,verifyOwnerStepUp,assertDelegation} from '../management.js';
 import {isStdio,launchSchema,launchSecrets,metadataSecrets,ProcessPool,redactSecrets,savedValue,secretReference,StartError,startTimeout,type Launch} from './stdio.js';
 import {gatewayToolName} from '../names.js';
+import {pendingApprovals,pendingLifetime,pendingMaxBytes,redactArguments,type PendingRequest} from './pending.js';
 export {safeFetch,validateTarget} from './network.js';
 
 type Upstream={id:string;name:string;url:string;connection_id:string|null;status:string;allowed_private_ips:string;timeout_ms:number;created_at:number;write_policy:'approve'|'allow';launch?:string|null};
@@ -53,7 +54,8 @@ function redact(value:unknown,secrets:string[]):unknown {
 function fail(code:string,statusCode=400):never {throw Object.assign(new Error(code),{statusCode});}
 const callMessages={
  tool_unavailable:'This tool is unknown, disabled or not granted to this client. Reload the tool list; the owner can change access in the dashboard.',
- approval_required:'The owner must approve this exact call in the dashboard. Retry with the approval ID in _meta.wheremymcp_approval_id.',
+ approval_required:'The owner must approve this exact call. Ask the owner to approve it under Approvals in the dashboard, then repeat the same call with the same arguments.',
+ approval_rejected:'The owner rejected this call. Do not repeat it; ask the owner what to do instead.',
  invalid_arguments:'The arguments do not match the tool schema.',
  server_busy:'Too many calls are running on this MCP server. Retry shortly.',
  server_unavailable:'The MCP server is temporarily unavailable. Retry later.',
@@ -74,6 +76,8 @@ export function classifyRisk(name:string,hints:Record<string,unknown>):'read'|'w
  return words.some(word=>destructiveWords.has(word))?'delete':'write';
 }
 const needsApproval=(risk:string,upstream:Upstream)=>risk==='delete'||(risk==='write'&&upstream.write_policy!=='allow');
+// An approval given from the page lasts long enough to tell the agent to repeat its call.
+const approvedLifetime=300_000;
 const maxCalls=32,maxServerCalls=8,breakerFailures=5,breakerPause=30_000;
 function canonical(value:unknown):string {
  if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';
@@ -311,6 +315,8 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   if(launchChanged){hub.db.prepare('UPDATE upstream SET launch=? WHERE id=?').run(launch,u.id);audit('upstream.command',u.id);}
   if(urlChanged||allowedChanged||launchChanged)hub.setSetting('import_requires_refresh:'+u.id,'true');
   if(rebound)breakers.delete(u.id);
+  // An approval was given for the old endpoint, account or command.
+  if(rebound||allowedChanged)hub.db.prepare('DELETE FROM approval WHERE tool_id IN (SELECT id FROM tool WHERE upstream_id=?)').run(u.id);
   audit('upstream.update',u.id);if(policy!==u.write_policy)audit('upstream.write_policy',u.id,'success',policy);if(allowedChanged&&(allowed as string[]).length)audit('upstream.private_exception',u.id,'success','exact_ip_allowlist');
   return {upstream:publicUpstream(getUpstream(u.id),req)};
  });
@@ -337,7 +343,58 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   if(b.fingerprint!==undefined&&b.fingerprint!==tool.fingerprint)fail('tool_changed_since_review',409);
   const order:string[]=['read','write','delete'];if(isDelegated(req)&&order.indexOf(String(b.risk))<Math.max(order.indexOf(tool.risk),order.indexOf(classifyRisk(tool.name,JSON.parse(tool.annotations)))))fail('owner_required_for_lower_risk',403);
   hub.db.prepare('UPDATE tool SET risk=?,enabled=?,approved_fingerprint=fingerprint,previous_metadata=NULL WHERE id=?').run(b.risk,b.enabled?1:0,tool.id);hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);audit('tool.approve',tool.id);return {tool:parseTool(getTool(tool.id))};});
- app.post('/api/v1/approvals',{preHandler:requireOwner},async req=>{const b=body(req);if(typeof b.client_id!=='string'||typeof b.tool_id!=='string'||!b.arguments||typeof b.arguments!=='object'||Array.isArray(b.arguments))fail('invalid_approval');const tool=getTool(b.tool_id);const c=hub.db.prepare('SELECT * FROM client WHERE id=?').get(b.client_id) as ClientRow|undefined;if(!c)fail('invalid_client');const u=authorization(c,tool);if(!needsApproval(tool.risk,u))fail('approval_not_required');const schema=JSON.parse(tool.input_schema);if(!compileSchema(schema)(b.arguments))fail('invalid_arguments');const ttl=Number(b.ttl_seconds??120);if(!Number.isInteger(ttl)||ttl<1||ttl>300)fail('invalid_approval_ttl');const id=randomUUID();hub.db.prepare('INSERT INTO approval VALUES(?,?,?,?,?,NULL)').run(id,c.id,tool.id,argumentHash(b.arguments),Date.now()+ttl*1000);audit('approval.create',id);return {approval_id:id};});
+ app.post('/api/v1/approvals',{preHandler:requireOwner},async req=>{ownerOnly(req);const b=body(req);if(typeof b.client_id!=='string'||typeof b.tool_id!=='string'||!b.arguments||typeof b.arguments!=='object'||Array.isArray(b.arguments))fail('invalid_approval');const tool=getTool(b.tool_id);const c=hub.db.prepare('SELECT * FROM client WHERE id=?').get(b.client_id) as ClientRow|undefined;if(!c)fail('invalid_client');const u=authorization(c,tool);if(!needsApproval(tool.risk,u))fail('approval_not_required');const schema=JSON.parse(tool.input_schema),validate=compileSchema(schema);if(!validate(b.arguments)){const given=b.arguments as Record<string,unknown>,missing=(Array.isArray(schema.required)?schema.required as string[]:[]).filter(name=>!Object.hasOwn(given,name));fail(missing.length?`Missing required arguments: ${missing.join(', ')}`.slice(0,500):`The arguments do not match the tool schema: ${(validate.errors??[]).slice(0,3).map(error=>`${error.instancePath||'/'} ${error.message}`).join('; ')}`.slice(0,500));}const ttl=Number(b.ttl_seconds??120);if(!Number.isInteger(ttl)||ttl<1||ttl>300)fail('invalid_approval_ttl');const id=randomUUID();hub.db.prepare('INSERT INTO approval VALUES(?,?,?,?,?,NULL)').run(id,c.id,tool.id,argumentHash(b.arguments),Date.now()+ttl*1000);pending.remove(requestKey(c.id,tool.id,argumentHash(b.arguments)));audit('approval.create',id);return {approval_id:id};});
+
+ const pending=pendingApprovals(hub);
+ const requestKey=(clientId:string,toolId:string,hash:string)=>[clientId,toolId,hash].join('\n');
+ // What the owner is asked about. A request whose client, tool or server changed since is dropped, not approved.
+ const stampOf=(client:ClientRow&{token_hash?:string},tool:ToolRow,u:Upstream)=>canonical([client.token_hash??null,client.profile_id,tool.fingerprint,tool.risk,u.url,u.connection_id,u.allowed_private_ips,u.launch??null]);
+ function review(entry:PendingRequest){
+  try{
+   const client=hub.db.prepare('SELECT * FROM client WHERE id=?').get(entry.clientId) as ClientRow&{name:string},tool=getTool(entry.toolId),u=authorization(client,tool);
+   if(needsApproval(tool.risk,u)&&stampOf(client,tool,u)===entry.stamp)return {client,tool,u};
+  }catch{/* Access was withdrawn. */}
+  pending.remove(entry.key);return undefined;
+ }
+ const approvedExists=(clientId:string,toolId:string,hash:string)=>!!hub.db.prepare('SELECT 1 FROM approval WHERE client_id=? AND tool_id=? AND arguments_hash=? AND expires_at>? AND used_at IS NULL').get(clientId,toolId,hash,Date.now());
+ // Uses one approval: the named one, or without an ID any unused one for exactly this call. One statement, so it cannot be used twice.
+ function consumeApproval(clientId:string,toolId:string,hash:string,approval:unknown):boolean{
+  const now=Date.now();
+  const changes=typeof approval==='string'
+   ?hub.db.prepare('UPDATE approval SET used_at=? WHERE id=? AND client_id=? AND tool_id=? AND arguments_hash=? AND expires_at>? AND used_at IS NULL').run(now,approval,clientId,toolId,hash,now).changes
+   :hub.db.prepare('UPDATE approval SET used_at=? WHERE used_at IS NULL AND id=(SELECT id FROM approval WHERE client_id=? AND tool_id=? AND arguments_hash=? AND expires_at>? AND used_at IS NULL LIMIT 1)').run(now,clientId,toolId,hash,now).changes;
+  if(changes===1)pending.remove(requestKey(clientId,toolId,hash));
+  return changes===1;
+ }
+ // Records the blocked call for the owner, once per client, tool and arguments, and returns the error for the agent.
+ function blocked(client:ClientRow,tool:ToolRow,u:Upstream,args:Record<string,unknown>,incoming:string):CallError{
+  const hash=argumentHash(args),key=requestKey(client.id,tool.id,hash),held=pending.find(key);
+  if(held?.rejected)return new CallError('approval_rejected');
+  if(held&&review(held))return new CallError('approval_required');
+  if(Buffer.byteLength(JSON.stringify(args))>pendingMaxBytes)return new CallError('approval_required','The owner must approve this exact call. Its arguments are too large to show for one-click approval: ask the owner to approve it by hand under Approvals in the dashboard, then repeat the same call.');
+  const view=redactArguments(args),now=Date.now();
+  const fresh=hub.db.prepare('SELECT * FROM client WHERE id=?').get(client.id) as ClientRow;
+  const added=pending.add({id:randomUUID(),key,clientId:client.id,toolId:tool.id,argumentsHash:hash,stamp:stampOf(fresh,tool,u),view:redactSecrets(JSON.stringify(view.value,null,2),[incoming]),redacted:view.redacted||(!!incoming&&JSON.stringify(view.value).includes(incoming)),rejected:false,createdAt:now,expiresAt:now+pendingLifetime});
+  if(!added)return new CallError('approval_required','The owner must approve this call, but too many calls are already waiting. Ask the owner to decide on them under Approvals in the dashboard, then repeat the same call later.');
+  audit('approval.request',tool.id,'success',undefined,client.id);return new CallError('approval_required');
+ }
+ // Deciding is for the signed-in owner only, never for a management client.
+ const ownerOnly=(req:FastifyRequest)=>{if(isDelegated(req))fail('owner_session_required',403);};
+ // The page polls this, which must not keep an idle owner session alive.
+ app.get('/api/v1/approvals/pending',{preHandler:requireOwner,config:{passiveSession:true}},async req=>{
+  ownerOnly(req);
+  return {requests:pending.waiting().flatMap(entry=>{const now=review(entry);return now?[{id:entry.id,client:now.client.name,server:now.u.name,tool:now.tool.name,risk:now.tool.risk,arguments:entry.view,redacted:entry.redacted,created_at:entry.createdAt,expires_at:entry.expiresAt}]:[];})};
+ });
+ const waitingRequest=(req:FastifyRequest)=>{ownerOnly(req);const entry=pending.byId(identifier(req));if(!entry||!review(entry))fail('This request is no longer waiting. It expired, or access changed since the call.',404);return entry;};
+ // The request body is ignored: the approval holds only what the gateway recorded from the agent's call.
+ app.post('/api/v1/approvals/pending/:id/approve',{preHandler:requireOwner},async req=>{
+  const entry=waitingRequest(req),id=randomUUID();
+  hub.db.prepare('INSERT INTO approval VALUES(?,?,?,?,?,NULL)').run(id,entry.clientId,entry.toolId,entry.argumentsHash,Date.now()+approvedLifetime);
+  pending.remove(entry.key);audit('approval.create',id);return {approved:true};
+ });
+ app.post('/api/v1/approvals/pending/:id/reject',{preHandler:requireOwner},async req=>{
+  const entry=waitingRequest(req);entry.rejected=true;audit('approval.reject',entry.toolId);return {rejected:true};
+ });
 
  async function invoke(req:FastifyRequest,name:string,args:Record<string,unknown>,approval:unknown,cancel:AbortSignal):Promise<CallToolResult>{
   const start=Date.now();let principal='client',resource='unknown';let release:(()=>void)|undefined,timer:NodeJS.Timeout|undefined;
@@ -347,7 +404,8 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
    const c=hub.requireClient(req);principal=c.id;const row=hub.db.prepare('SELECT * FROM tool WHERE gateway_name=?').get(name) as ToolRow|undefined;if(!row)throw new CallError('tool_unavailable');tool=row;resource=row.id;
    bounded(args);const server=authorization(c,row);const schema=JSON.parse(row.input_schema),validate=compileSchema(schema);
    if(!validate(args)){const detail=(validate.errors??[]).slice(0,3).map(error=>`${error.instancePath||'/'} ${error.message}`).join('; ').slice(0,300);throw new CallError('invalid_arguments',`${callMessages.invalid_arguments} ${detail}`.trim());}
-   if(needsApproval(row.risk,server)&&typeof approval!=='string')throw new CallError('approval_required');
+   const incomingToken=req.headers.authorization?.replace(/^Bearer /i,'')??'',hash=argumentHash(args);
+   if(needsApproval(row.risk,server)&&typeof approval!=='string'&&!approvedExists(c.id,row.id,hash))throw blocked(c,row,server,args,incomingToken);
    release=beginCall(server);u=server;
    timer=setInterval(()=>{try{authorization(c,row);}catch(error){denied=error;revoked.abort();}},50);timer.unref();
    // Starting a process has its own time limit, so that a cold start does not use up the time of the call.
@@ -357,7 +415,8 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
    const execute=async(call:()=>Promise<CallToolResult>,known:string[]):Promise<CallToolResult>=>{
     secrets.push(...known);const fresh=authorization(hub.requireClient(req),row);signal.throwIfAborted();
     if(needsApproval(row.risk,fresh)){
-     const consumed=typeof approval==='string'?hub.db.prepare('UPDATE approval SET used_at=? WHERE id=? AND client_id=? AND tool_id=? AND arguments_hash=? AND expires_at>? AND used_at IS NULL').run(Date.now(),approval,c.id,row.id,argumentHash(args),Date.now()).changes:0;if(consumed!==1)throw new CallError('approval_required');
+     if(!consumeApproval(c.id,row.id,hash,approval))throw blocked(c,row,fresh,args,incomingToken);
+     audit('approval.use',row.id,'success',undefined,c.id);
     }
     dispatched=true;const output=await cancellable(call(),signal);
     authorization(hub.requireClient(req),row);signal.throwIfAborted();bounded(output,1_048_576);

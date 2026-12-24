@@ -9,7 +9,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { Hub, hashToken, equalSecret, httpError, type OwnerGuard } from './core.js';
 
 export interface OwnerSession { id: string; csrf_token: string; expires_at: number; last_used: number; }
-declare module 'fastify' { interface FastifyRequest { ownerSession?: OwnerSession; } }
+declare module 'fastify' { interface FastifyRequest { ownerSession?: OwnerSession; } interface FastifyContextConfig { passiveSession?: boolean; } }
 const passwordSchema = z.string().min(8).max(256).refine(p => /[a-z]/.test(p) && /[A-Z]/.test(p) && /[0-9]/.test(p) && /[^A-Za-z0-9]/.test(p), 'Password needs lowercase, uppercase, a digit and a symbol');
 export async function passwordHash(password: string): Promise<string> { return hash(password,{type:argon2id,memoryCost:65536,timeCost:3,parallelism:1}); }
 const limited = {rateLimit:{max:8,timeWindow:'1 minute'}};
@@ -83,7 +83,8 @@ export function ownerGuard(hub: Hub): OwnerGuard {
       if (origin && origin !== hub.config.origin) throw httpError(403,'Origin is not allowed');
     }
     request.ownerSession = session;
-    hub.db.prepare('UPDATE session SET last_used=? WHERE id=?').run(Date.now(),session.id);
+    // A route that a page polls on its own does not count as the owner being active.
+    if (!request.routeOptions.config.passiveSession) hub.db.prepare('UPDATE session SET last_used=? WHERE id=?').run(Date.now(),session.id);
   };
 }
 

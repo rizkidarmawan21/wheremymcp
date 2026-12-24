@@ -133,6 +133,21 @@ test('owner manages accounts, servers, tools, access and clients through the rea
 
     await view('approvals');
     await dialog.waitFor({state: 'hidden'});
+    // The blocked call is already on the page; approving it lets the same call run once, without an ID.
+    const waiting = page.getByRole('group', {name: /^Scoped client: /});
+    await waiting.getByText('"text": "reviewed content"').waitFor();
+    await waiting.getByRole('button', {name: 'Approve', exact: true}).click();
+    await waiting.getByText('Approved. Ask the agent to repeat').waitFor();
+    assert.match(JSON.stringify(await sdk.callTool(call)), /reviewed content/);
+    await assert.rejects(sdk.callTool(call), 'An approval works once');
+    // A new request appears without reloading the page.
+    const second = page.getByRole('group', {name: /^Scoped client: /}).filter({has: page.getByRole('button', {name: 'Reject'})});
+    await second.getByRole('button', {name: 'Reject'}).click();
+    await page.getByText('Rejected.', {exact: true}).waitFor();
+    await assert.rejects(sdk.callTool(call), /rejected/);
+    await app.capture('approvals');
+    await app.assertNoOverflow('Approvals');
+    await page.getByText('Approve a call by hand').click();
     await page.getByLabel('Client', {exact: true}).selectOption(client.id);
     await page.getByLabel('Tool', {exact: true}).selectOption(tool.id);
     await page.getByLabel('Arguments (JSON)').fill('{"text":"reviewed content"}');
