@@ -171,10 +171,34 @@ test('owner manages accounts, servers, tools, access and clients through the rea
       const response = page.waitForResponse(item => item.url().endsWith(`/config?kind=${kind}`));
       await dialog.getByLabel('Configuration for').selectOption(kind);
       await response;
-      await dialog.locator('pre').waitFor();
-      const snippet = await dialog.locator('pre').innerText();
-      assert(snippet.includes('WHEREMYMCP_TOKEN') && !snippet.includes(issued), `${kind} must read the token from the environment`);
+      const shownFor = async () => {
+        await dialog.locator('pre').first().waitFor();
+        const text = (await dialog.locator('pre').allInnerTexts()).join('\n');
+        assert(text.includes('WHEREMYMCP') && !text.includes(issued), `${kind} must read the token from the environment`);
+        return text;
+      };
+      if (kind === 'cursor' || kind === 'other') {
+        await dialog.getByText(/command/).first().waitFor();
+        assert.equal(await dialog.getByRole('tab').count(), 0, `${kind} has no command`);
+        await shownFor();
+        continue;
+      }
+      assert.match(await shownFor(), new RegExp(`${kind} mcp add `), `${kind} shows its command first`);
+      await dialog.getByRole('button', {name: 'Copy command'}).waitFor();
+      await dialog.getByRole('tab', {name: 'Config file'}).click();
+      assert.doesNotMatch(await shownFor(), /mcp add/);
     }
+    for (const [width, height, label] of [[1280, 900, 'desktop'], [360, 740, 'phone']] as const) {
+      await page.setViewportSize({width, height});
+      for (const kind of ['claude', 'cursor']) {
+        await dialog.getByLabel('Configuration for').selectOption(kind);
+        await dialog.locator('pre').first().waitFor();
+        await app.capture(`client-${kind}-${label}`);
+        await app.assertNoOverflow(`${kind} setup at ${width}px`);
+        assert.equal(await dialog.evaluate(element => [...element.querySelectorAll('*')].filter(node => node.tagName === 'PRE').every(node => node.scrollWidth <= node.clientWidth)), true, `${kind} commands must wrap at ${width}px`);
+      }
+    }
+    await page.setViewportSize({width: 1280, height: 900});
     await page.keyboard.press('Escape');
     await closed();
     await menu('Scoped client', 'Replace token');

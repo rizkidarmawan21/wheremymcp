@@ -11,10 +11,11 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Label } from "@/components/ui/label"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { useQuery, v1 } from "@/lib/api"
 import { formatAgo, formatDate } from "@/lib/format"
-import type { Client, LegacyManager, Profile, Scope } from "@/lib/types"
+import type { Client, ClientConfig, LegacyManager, Profile, Scope } from "@/lib/types"
 
 const kinds: Record<string, string> = {
   claude: "Claude Code",
@@ -51,7 +52,7 @@ function ClientStatus({ client }: { client: { status: string; expires_at: number
   return expired(client) ? <Status tone="warn">Expired</Status> : <Status tone="good">Active</Status>
 }
 
-/** The configuration never contains the token; it reads WHEREMYMCP_TOKEN from the environment. */
+/** Neither the command nor the file contains the token; both read it from the environment. */
 function Config({ client }: { client: Client }) {
   const [kind, setKind] = useState(client.kind)
   return (
@@ -72,18 +73,68 @@ function Config({ client }: { client: Client }) {
 }
 
 function Snippet({ id, kind }: { id: string; kind: string }) {
-  const query = useQuery(() => v1<{ snippet: string; path: string | null; instructions: string }>(`clients/${id}/config?kind=${kind}`))
+  const query = useQuery(() => v1<ClientConfig>(`clients/${id}/config?kind=${kind}`))
   if (query.error) return <p role="alert" className="text-destructive">{query.error.message}</p>
   if (!query.data) return <Skeleton className="h-32 w-full" />
-  return (
+  const { command, noCommand, path, snippet, instructions } = query.data
+  const file = (
     <div className="space-y-2">
-      {query.data.path && (
+      {path && (
         <p>
-          Add this to <code className="font-mono text-xs">{query.data.path}</code>:
+          Add this to <code className="font-mono text-xs wrap-anywhere">{path}</code>:
         </p>
       )}
-      <Code value={query.data.snippet} copy="Copy configuration" />
-      <p className="text-muted-foreground">{query.data.instructions}</p>
+      <Code value={snippet} copy="Copy configuration" />
+      <p className="text-muted-foreground">{instructions}</p>
+    </div>
+  )
+  if (!command)
+    return (
+      <div className="space-y-3">
+        <p>{noCommand}</p>
+        {file}
+      </div>
+    )
+  return (
+    <Tabs defaultValue="command" className="gap-3">
+      <TabsList>
+        <TabsTrigger value="command">Command</TabsTrigger>
+        <TabsTrigger value="file">Config file</TabsTrigger>
+      </TabsList>
+      <TabsContent value="command">
+        <CommandSteps command={command} />
+      </TabsContent>
+      <TabsContent value="file">{file}</TabsContent>
+    </Tabs>
+  )
+}
+
+function CommandSteps({ command }: { command: NonNullable<ClientConfig["command"]> }) {
+  return (
+    <div className="space-y-3">
+      <p className="text-muted-foreground">For bash or zsh on Linux or macOS. Windows shells are not covered.</p>
+      <ol className="list-decimal space-y-4 pl-5 marker:text-muted-foreground [&>li]:space-y-2 [&>li]:pl-1">
+        <li>
+          <p>Run this, paste the token and press Enter. Nothing is shown, and it stays out of the shell history.</p>
+          <Code value={command.setToken} copy="Copy line" />
+        </li>
+        <li>
+          <p>{command.persist}</p>
+        </li>
+        <li>
+          <p>Add the gateway, in the same shell.</p>
+          <Code value={command.run} copy="Copy command" />
+          {command.runNote && <p className="text-muted-foreground">{command.runNote}</p>}
+        </li>
+        <li>
+          <p>Check it.</p>
+          <Code value={command.check} />
+          {command.checkNote && <p className="text-muted-foreground">{command.checkNote}</p>}
+        </li>
+        <li>
+          <p>{command.reload}</p>
+        </li>
+      </ol>
     </div>
   )
 }
@@ -105,7 +156,7 @@ export function ClientsPage() {
   const showToken = (client: Client, token: string) =>
     open({
       title: "Save this token",
-      description: "It is shown only once. Set it as WHEREMYMCP_TOKEN in the environment of your agent.",
+      description: "It is shown only once. The steps below say how to give it to your agent.",
       sticky: true,
       wide: true,
       body: (
@@ -256,7 +307,7 @@ export function ClientsPage() {
                 </Table>
               </div>
             ) : (
-              <EmptyState icon={<SquareTerminalIcon />} title="No agents connected" description="Create a token, then paste the generated configuration into Claude Code, Codex, OpenCode or another agent.">
+              <EmptyState icon={<SquareTerminalIcon />} title="No agents connected" description="Create a token, then run the command or paste the configuration for Claude Code, Codex, OpenCode or another agent.">
                 <Button variant="outline" onClick={() => add(profiles)}>Connect an agent</Button>
               </EmptyState>
             )}

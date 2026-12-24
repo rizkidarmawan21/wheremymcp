@@ -2,6 +2,7 @@
 
 ## Unreleased — 0.1.0 candidate
 
+- Client setup shows a command for Claude Code, Codex, Gemini CLI, Hermes, OpenCode and Pi, with steps to set the token without shell history, check the connection and restart; the configuration file is the second view. Cursor and other clients keep the file. The Hermes configuration now reads `MCP_WHEREMYMCP_API_KEY`, the variable its command uses; existing Hermes files keep working.
 - One-click approvals: a call that needs approval appears on the Approvals page by itself, with Approve and Reject, and the agent repeats the same call without an ID. Waiting requests are kept in memory for 10 minutes, at most 10 per client and 50 in total; single credential tokens are hidden on screen, and a delete call with a hidden value must be approved by hand. New error code `approval_rejected`. The form for approving by hand stays and now names missing required arguments.
 - Editing a server's URL, account, private-network exceptions or command, replacing an account's secret, or signing in again removes the unused approvals of its tools.
 - Clearer errors when an edited server is activated or a tool approved before a refresh, and when a server has more than 256 tools. Saving an edit that pauses a server now says so, including when write tools need approval again. The container log now has one JSON line per request, per outbound call, per command server start and exit, and per server error, with the request id and a reason code; successful checks for waiting approvals are left out; the Coolify Compose file rotates it.

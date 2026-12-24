@@ -14,7 +14,7 @@ const path = [
 const setup = [
   { href: "#servers", name: "Add an MCP server", text: "Choose Add server and enter its URL or command. Leave both switches on: they enable its tools and give the Default profile access." },
   { href: "#clients", name: "Connect an agent", text: "Choose Connect an agent, pick yours and give it a name. Copy the token at once, because it is shown only this time." },
-  { href: "#clients", name: "Paste the configuration", text: "Set the token as WHEREMYMCP_TOKEN where the agent runs, add the configuration to the agent, then restart it." },
+  { href: "#clients", name: "Run the command", text: "Follow the steps under Command: set the token where the agent runs, run the command, check it and restart the agent. Cursor and other clients without such a command use the configuration file. Show configuration in the menu of a client brings the steps back." },
   { href: "#audit", name: "Try one tool", text: "Ask the agent to use a tool of your server. The call then appears in the audit log." },
 ]
 const areas = [

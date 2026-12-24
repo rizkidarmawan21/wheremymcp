@@ -98,6 +98,7 @@ export async function startDashboard(tools: FixtureTool[]) {
     },
     /** Opens the actions menu of a table row and chooses an item. */
     async menu(row: string, item: string) {
+      await page.getByRole('menu').waitFor({state: 'detached'});
       await page.getByRole('button', {name: `Actions for ${row}`, exact: true}).click();
       await page.getByRole('menuitem', {name: item, exact: true}).click();
     },

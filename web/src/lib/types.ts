@@ -64,6 +64,13 @@ export interface Client {
   last_used: number | null
   management_scopes: Scope[]
 }
+export interface ClientConfig {
+  snippet: string
+  path: string | null
+  instructions: string
+  command: { setToken: string; persist: string; run: string; runNote: string | null; check: string; checkNote: string | null; reload: string } | null
+  noCommand: string | null
+}
 export interface LegacyManager {
   id: string
   name: string

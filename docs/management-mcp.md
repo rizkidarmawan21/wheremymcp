@@ -15,7 +15,7 @@ Management tools are built in. Do not register WhereMyMCP as an upstream or add 
 2. For an existing client, choose **Management access** from its actions menu. For a new client, choose **Connect an agent** and select the usual profile and client application.
 3. Set **Manage this gateway** to **View settings** (Read), **View and change settings** (Read + Write) or **Full control** (Read + Write + Delete). It starts off. Owner password and authenticator fields appear when permission is selected; MFA is required when enabled for the owner.
 4. Save. Existing clients keep their token, endpoint and profile grants. New client tokens appear once. Reload the MCP client to refresh its tool list.
-5. Use **Show configuration** for the format of your client. Every format references the same `/mcp` endpoint and `WHEREMYMCP_TOKEN`.
+5. Use **Show configuration** for the command or file of your client. Each one references the same `/mcp` endpoint and reads the token from `WHEREMYMCP_TOKEN` (`MCP_WHEREMYMCP_API_KEY` for Hermes).
 
 ```toml
 [mcp_servers.wheremymcp]

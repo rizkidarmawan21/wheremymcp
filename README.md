@@ -74,8 +74,8 @@ Log in and enable authenticator MFA under **Security**. Owner claim closes boots
 1. If your server needs a credential, add it under **Accounts**.
 2. Under **MCP servers**, choose **Add server** and enter its URL. Leave **I trust this server** on to enable its current tools, and **Give the Default profile access** on to let agents use them.
 3. To limit which tools agents get, open **Profiles** and choose **Edit tools**. To correct how a tool is classified, use **Tools**.
-4. Under **Agent clients**, choose **Connect an agent**. Save the token when it appears, and copy the configuration for your agent.
-5. Set the token as `WHEREMYMCP_TOKEN` in the client's environment and connect to `/mcp`.
+4. Under **Agent clients**, choose **Connect an agent**. Save the token when it appears, and follow the steps shown under it.
+5. The steps set the token in the client's environment, add the gateway with the client's own command where it has one, and check the connection to `/mcp`.
 
 Delete calls always need approval under **Approvals**. Write calls need it too, unless the server lets write tools run directly. A blocked call appears there by itself: approve it, then ask the agent to repeat the same call. See [gateway compatibility](docs/compatibility/gateway.md) for protocol details and limits.
 
@@ -83,7 +83,24 @@ Delete calls always need approval under **Approvals**. Write calls need it too, 
 
 The default gateway endpoint is `http://127.0.0.1:8080/mcp`.
 
-For Codex, add this to `~/.codex/config.toml`:
+These commands are for bash or zsh on Linux or macOS; Windows shells are not covered. Set the token first. `read -rs` shows nothing and keeps the token out of the shell history:
+
+```sh
+read -rs WHEREMYMCP_TOKEN && export WHEREMYMCP_TOKEN
+```
+
+Then add the gateway from the same shell. The single quotes make the client store the variable name, not the token.
+
+```sh
+# Claude Code
+claude mcp add --transport http --scope user wheremymcp http://127.0.0.1:8080/mcp --header 'Authorization: Bearer ${WHEREMYMCP_TOKEN}'
+# Codex
+codex mcp add wheremymcp --url http://127.0.0.1:8080/mcp --bearer-token-env-var WHEREMYMCP_TOKEN
+```
+
+The dashboard shows the command for your gateway address, and also has commands for Gemini CLI, Hermes, OpenCode and Pi. Cursor has no command for adding a server, so it uses the configuration file.
+
+For Codex, the configuration file alternative is this in `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.wheremymcp]
@@ -93,7 +110,7 @@ bearer_token_env_var = "WHEREMYMCP_TOKEN"
 
 Set `WHEREMYMCP_TOKEN` in the environment used to launch the client, using the token shown at creation or rotation. Keep the credential out of committed configuration files.
 
-The dashboard also generates configurations for Claude Code, Cursor, Gemini, Hermes, OpenCode and Pi, plus transport guidance for other clients. Installed client versions still need their own compatibility check; config generation alone does not prove interoperability. The [compatibility report](docs/compatibility/gateway.md) records the official SDK transports exercised locally.
+The dashboard also generates configurations for Claude Code, Cursor, Gemini, Hermes, OpenCode and Pi, plus transport guidance for other clients. Installed client versions still need their own compatibility check; a generated command or config alone does not prove interoperability. The [compatibility report](docs/compatibility/gateway.md) records the official SDK transports exercised locally.
 
 ## Manage WhereMyMCP through MCP
 

@@ -12,7 +12,7 @@ The dashboard is a React application in `web/`, built with Vite, Tailwind CSS an
 | Tools | Search and filter; read the description, schema and fingerprint; compare a changed tool with the version that was enabled; correct its type; enable or turn off. |
 | Accounts | Bearer tokens, API keys, GitHub, Google, Slack and OAuth logins for remote MCP servers; replace, revoke and delete. |
 | Skills | Preview, import, review, approve and delete skill files. Installing them remains a CLI operation. |
-| Agent clients | One token per agent, shown once; configuration for Claude Code, Codex, OpenCode, Pi, Hermes, Cursor and Gemini CLI; optional expiry; management access; replace or revoke. Earlier separate management tokens are listed below when present. See [management setup](management-mcp.md). |
+| Agent clients | One token per agent, shown once; setup command and configuration file for Claude Code, Codex, OpenCode, Pi, Hermes and Gemini CLI, configuration file for Cursor; optional expiry; management access; replace or revoke. Earlier separate management tokens are listed below when present. See [management setup](management-mcp.md). |
 | Profiles | Choose whole servers or single tools; copy; delete with a replacement for its clients. |
 | Approvals | Blocked calls appear by themselves with client, server, tool, risk and arguments; approve or reject each one. A form approves a call by hand. |
 | Audit log | Filter by action, result, client, resource, profile, account and time; cursor pagination. Events never contain tool arguments or results. |
@@ -24,6 +24,24 @@ The dashboard is a React application in `web/`, built with Vite, Tailwind CSS an
 Unsupported providers are not offered. OAuth consent remains an external provider flow, with the provider hostname and requested scopes visible before leaving the instance. Broad Google Drive scopes require `broad_scope_acknowledged` under **Other settings** and provider verification. Account names match the server's letters/digits/dot/underscore/hyphen format.
 
 Native GitHub/Google/Slack connections expose native provider tools. A remote MCP OAuth connection instead asks for the OAuth client ID, the issuer and the MCP server URL; the dashboard derives `config.allowed_origin` from that URL. The URLs must be the exact HTTPS values expected by the remote service. BYO client secret is optional for a public OAuth client. After provider consent, register the remote MCP URL separately and select the stable remote OAuth connection. No remote server is registered automatically.
+
+## Connecting a client
+
+**Show configuration** and the token dialog show **Command** first and **Config file** second. The command steps are for bash or zsh on Linux or macOS; Windows shells are not covered. No command or file contains the token. Checked against these versions:
+
+| Client | Command | Token variable | Checked with | Source |
+| --- | --- | --- | --- | --- |
+| Claude Code | `claude mcp add` | `WHEREMYMCP_TOKEN` | 2.1.358, connected to a local instance | `claude mcp add --help` |
+| Codex | `codex mcp add` | `WHEREMYMCP_TOKEN` | 0.179.0, connected to a local instance | `codex mcp add --help` |
+| Gemini CLI | `gemini mcp add` | `WHEREMYMCP_TOKEN` | 0.74.1, connected to a local instance | `gemini mcp add --help` |
+| Hermes | `hermes mcp add` (asks questions) | `MCP_WHEREMYMCP_API_KEY` | 1.0.7, connected to a local instance | `hermes_cli/mcp_config.py` |
+| OpenCode | `opencode mcp add` | `WHEREMYMCP_TOKEN` | 1.19.6, connected to a local instance | `opencode mcp add --help` |
+| Pi | `pi mcp add` | `WHEREMYMCP_TOKEN` | 1.11.0, connected to a local instance | `pi mcp add --help` |
+| Cursor | none | `WHEREMYMCP_TOKEN` | 2026.12.23 CLI, file not run | `cursor-agent mcp --help` |
+
+Gemini CLI 0.74.1 writes the value of a referenced variable into `~/.gemini/settings.json` when a later `gemini mcp add` or `gemini mcp remove` runs with that variable set, whether the reference came from the command or the file. Unset `WHEREMYMCP_TOKEN` before running those. The dashboard says this next to the command.
+
+OpenCode 2.x documents different `mcp add` options; the command shown is for 1.x.
 
 ## Waiting calls
 
