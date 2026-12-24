@@ -37,6 +37,8 @@ const envName = /^[A-Za-z_][A-Za-z0-9_]*$/
 const secretReference = /\$\{\s*secret\s*:/i
 const credentialName = /(token|secret|passw|pwd|key|auth|credential)/i
 const opaqueWord = /^[A-Za-z0-9_+-]{32,}$/
+const userinfo = /^[a-z][a-z0-9+.-]*:\/\/[^/@\s]+@/i
+const bearer = /\b(?:Bearer|Basic|Token)\s+\S+/i
 const lineBreak = /[\r\n]/
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
@@ -118,6 +120,7 @@ export function parseServerJson(text: string, options: ParseOptions = {}): Parse
       args.push(arg)
     }
   }
+  if (raw.command === savedPlaceholder || args.includes(savedPlaceholder)) return fail("A command or argument cannot be the saved-value placeholder.")
   const stored = options.stored ?? []
   const env: string[] = []
   if (raw.env !== undefined) {
@@ -141,9 +144,10 @@ export function parseServerJson(text: string, options: ParseOptions = {}): Parse
   return { ok: true, spec: { name, transport: "stdio", command: raw.command.trim(), args, env }, ignored: unignored, removed }
 }
 
-/** The Form's values for a parsed server, so switching back to Form keeps what the JSON says. */
-export function draftOf(spec: ServerSpec): Pick<Draft, "transport" | "command" | "args" | "env" | "url"> {
-  return { transport: spec.transport, command: spec.command ?? "", args: (spec.args ?? []).join("\n"), env: (spec.env ?? []).join("\n"), url: spec.url ?? "" }
+/** The Form's values that a parsed server sets: only the fields of its own transport, so the other transport's input stays. */
+export function draftOf(spec: ServerSpec): Partial<Pick<Draft, "transport" | "command" | "args" | "env" | "url">> {
+  if (spec.transport === "stdio") return { transport: "stdio", command: spec.command ?? "", args: (spec.args ?? []).join("\n"), env: (spec.env ?? []).join("\n") }
+  return { transport: "streamable_http", url: spec.url ?? "" }
 }
 
 /** The JSON for the Form's values. Saved variables are written with the placeholder, never with a value. */
@@ -166,14 +170,16 @@ export function draftToJson(draft: Draft): string {
   return JSON.stringify(name ? { mcpServers: { [name]: body } } : body, null, 2)
 }
 
-/** Positions (from 1) of arguments that look like credentials. Same rule as `secretArgs` in the gateway. */
+/** Positions (from 1) of arguments that look like credentials. Same rules as `secretArgs` in the gateway. */
 export function credentialArgs(args: string[]): number[] {
   return args.flatMap((arg, index) => {
     const split = arg.indexOf("=")
     const flagged =
       (split >= 0 && credentialName.test(arg.slice(0, split))) ||
-      (arg.startsWith("-") && credentialName.test(arg) && index + 1 < args.length) ||
-      opaqueWord.test(arg)
+      (arg.startsWith("-") && !arg.includes("=") && credentialName.test(arg) && index + 1 < args.length) ||
+      opaqueWord.test(arg) ||
+      userinfo.test(arg) ||
+      bearer.test(arg)
     return flagged ? [index + 1] : []
   })
 }

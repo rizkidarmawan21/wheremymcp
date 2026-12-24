@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {credentialArgs, draftToJson, parseServerJson, savedPlaceholder} from '../web/src/lib/server-json.js';
+import {credentialArgs, draftOf, draftToJson, parseServerJson, savedPlaceholder} from '../web/src/lib/server-json.js';
 
 const canary = 'json-value-canary-123';
 const parsed = (text: string, options = {}) => {
@@ -104,3 +104,12 @@ test('credential-looking arguments are found by position', () => {
   assert.deepEqual(credentialArgs(['-y', '--token=abc', '--password', 'x', '--path=/tmp', 'a'.repeat(40)]), [2, 3, 6]);
   assert.deepEqual(credentialArgs(['-y', '@dokploy/mcp']), []);
 });
+
+test('URL userinfo and bearer values count as credentials; the Form takes only the transport it parsed', () => {
+  assert.deepEqual(credentialArgs(['https://user:pw@example.test/mcp', 'Bearer abc-token', 'plain']), [1, 2]);
+  assert.deepEqual(draftOf({name: 'a', transport: 'stdio', command: 'node', args: ['x'], env: ['A=b']}), {transport: 'stdio', command: 'node', args: 'x', env: 'A=b'});
+  assert.deepEqual(draftOf({name: 'a', transport: 'streamable_http', url: 'https://example.test/mcp'}), {transport: 'streamable_http', url: 'https://example.test/mcp'});
+  assert.match(failed(`{"mcpServers":{"n":{"command":"${savedPlaceholder}"}}}`), /cannot be the saved-value placeholder/);
+  assert.match(failed(`{"mcpServers":{"n":{"command":"node","args":["${savedPlaceholder}"]}}}`), /cannot be the saved-value placeholder/);
+});
+

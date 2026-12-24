@@ -102,6 +102,9 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
   const [mode, setMode] = useState<"form" | "json">("form")
   const [values, setValues] = useState<Record<string, unknown>>(() => initialValues([...fields, ...jsonFields(fields)]))
   const [notice, setNotice] = useState("")
+  // `generated` is the JSON the Form last wrote; `unapplied` says the JSON in the editor is not valid and not applied.
+  const [generated, setGenerated] = useState("")
+  const [unapplied, setUnapplied] = useState(false)
   const stored = server?.launch?.env ?? []
   const expect = server ? "stdio" : undefined
   const parsed = mode === "json" ? parseServerJson(String(values.config ?? ""), { name: String(values.name ?? ""), stored, expect }) : undefined
@@ -117,29 +120,38 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
   const configHint = server ? `Saved variables show as ${savedPlaceholder}. Leave that text in place to keep the saved value.` : "One server. Its settings are read from here when you submit."
   const shownFields = mode === "json" ? jsonFields(fields).map((field) => (field.name === "config" ? { ...field, hint: configHint } : field)) : fields
 
+  // Switching never refuses or wipes input. An unchanged generated JSON switches without parsing. A JSON that is
+  // not valid switches too, and keeps its text: it is shown again on the next switch to JSON, and the Form keeps its values.
   const switchTo = (next: "form" | "json") => {
     if (next === mode) return
     setNotice("")
     if (next === "json") {
-      const draft: Draft = {
-        name: String(values.name ?? ""),
-        transport: expect || values.transport === "stdio" ? "stdio" : "streamable_http",
-        command: String(values.command ?? ""),
-        args: String(values.args ?? ""),
-        env: String(values.env ?? ""),
-        url: String(values.url ?? ""),
+      if (!unapplied) {
+        const draft: Draft = {
+          name: String(values.name ?? ""),
+          transport: expect || values.transport === "stdio" ? "stdio" : "streamable_http",
+          command: String(values.command ?? ""),
+          args: String(values.args ?? ""),
+          env: String(values.env ?? ""),
+          url: String(values.url ?? ""),
+        }
+        const text = draftToJson(draft)
+        setGenerated(text)
+        setValues((previous) => ({ ...previous, config: text }))
       }
-      setValues((previous) => ({ ...previous, config: draftToJson(draft) }))
       setMode("json")
       return
     }
     const text = String(values.config ?? "")
-    if (!text.trim()) return setMode("form")
-    const result = parseServerJson(text, { name: String(values.name ?? ""), stored, expect })
-    // Invalid JSON keeps the text and the mode; the message says what to fix.
-    if (!result.ok) return setNotice(result.error)
-    setValues((previous) => ({ ...previous, ...draftOf(result.spec), ...(result.spec.name ? { name: result.spec.name } : {}) }))
     setMode("form")
+    if (!text.trim() || text === generated) return setUnapplied(false)
+    const result = parseServerJson(text, { name: String(values.name ?? ""), stored, expect })
+    if (!result.ok) {
+      setUnapplied(true)
+      return setNotice(`${result.error} The Form keeps its values until the JSON is valid.`)
+    }
+    setUnapplied(false)
+    setValues((previous) => ({ ...previous, ...draftOf(result.spec), ...(result.spec.name ? { name: result.spec.name } : {}) }))
   }
 
   async function submitForm(data: Record<string, unknown>) {

@@ -645,13 +645,21 @@ test('owner adds a command server from pasted JSON, switches modes without losin
     await view('servers');
     await page.getByRole('button', {name: 'Add server'}).first().click();
     await dialog.getByLabel('Name', {exact: true}).fill('Pasted');
+    // An unchanged draft switches back without parsing, even when the draft is not yet a valid server.
+    await dialog.getByLabel('How the gateway reaches it').selectOption('stdio');
+    await mode('JSON').click();
+    await mode('Form').click();
+    assert.equal(await dialog.getByRole('alert').count(), 0, 'Switching never refuses');
+    assert.equal(await dialog.getByLabel('Command', {exact: true}).count(), 1);
     await mode('JSON').click();
     await json().fill('{"mcpServers":');
+    await dialog.getByLabel('Owner password').fill('Wrong-password-123!');
     await button('Add server').click();
     await dialog.getByRole('alert').filter({hasText: 'not valid'}).waitFor();
     await mode('Form').click();
-    assert.equal(await json().count(), 1, 'An invalid paste keeps the JSON view');
-    assert.equal(await json().inputValue(), '{"mcpServers":');
+    await dialog.getByText('The Form keeps its values until the JSON is valid.').waitFor();
+    await mode('JSON').click();
+    assert.equal(await json().inputValue(), '{"mcpServers":', 'An invalid paste keeps its text');
 
     await json().fill(JSON.stringify({mcpServers: {pasted: {command: process.execPath, args: [script], env: {API_TOKEN: value}, type: 'stdio'}}}));
     await dialog.getByText('Ignored: type. They are not sent.').waitFor();
