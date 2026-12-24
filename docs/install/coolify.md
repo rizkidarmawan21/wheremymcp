@@ -23,3 +23,9 @@ A NetBird Reverse Proxy service gives the gateway an HTTPS address on the public
 After this, the gateway answers only on the HTTPS address, also for agents on the server itself.
 
 The volumes `state` and `secrets` hold the database and the master key. Deleting the application with its volumes deletes both. The `home` volume only caches packages.
+
+## Server log
+
+The gateway writes one JSON line per event to the container log: each request (not health probes or dashboard files), each call to an MCP server or provider, the start and exit of command servers (stdout), and server errors (stderr). Request bodies, headers, query strings, arguments and error text are not logged.
+
+In Coolify, open the application logs and pick the `hub` container. A failed request shows an id such as `req-7b` in the dashboard: search for it. Ids start again after a restart, so compare the time too. The Compose files keep at most 3 files of 10 MB.

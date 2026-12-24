@@ -353,9 +353,11 @@ export function ServersPage() {
             const moved = relaunched || ("url" in data && (data.url !== server.url || (data.connection_id ?? null) !== server.connection_id))
             const policy = allow_writes ? "allow" : "approve"
             // Trust does not carry over to a new endpoint unless it was chosen in this same edit.
-            await v1(`upstreams/${server.id}`, "PATCH", moved && policy === server.write_policy ? changed : { ...changed, write_policy: policy })
+            const { upstream } = await v1<{ upstream: Server }>(`upstreams/${server.id}`, "PATCH", moved && policy === server.write_policy ? changed : { ...changed, write_policy: policy })
             close()
-            toast.success("Server saved.")
+            const paused = moved || ("allowed_private_ips" in data && JSON.stringify(data.allowed_private_ips) !== JSON.stringify(server.allowed_private_ips))
+            const reset = allow_writes && upstream.write_policy === "approve"
+            toast.success(paused ? `Server saved. It is paused until you use "Enable tools".${reset ? " Write tools need approval again." : ""}` : "Server saved.")
             await query.reload()
           }}
         />

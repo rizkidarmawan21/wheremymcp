@@ -7,6 +7,7 @@ import { createLocalJWKSet, jwtVerify } from 'jose';
 import { z } from 'zod';
 import { Hub, httpError, type OwnerGuard } from './core.js';
 import { safeFetch, type FetchPolicy } from './gateway/network.js';
+import { safeReason, type Log } from './log.js';
 import { RemoteOAuthManager } from './gateway/remote-oauth.js';
 import { forgetConnectionApprovals } from './gateway/pending.js';
 
@@ -130,8 +131,15 @@ export class ProviderManager {
  }
 }
 
-export async function registerProviders(app:FastifyInstance,hub:Hub,guard:OwnerGuard):Promise<ProviderManager>{
- const manager=new ProviderManager(hub);hub.resolveConnectionCredential=(id)=>manager.resolveCredential(id);hub.nativeTools=(id)=>manager.nativeTools(id);hub.nativeCall=(id,name,args,signal)=>manager.nativeCall(id,name,args,signal);
+export async function registerProviders(app:FastifyInstance,hub:Hub,guard:OwnerGuard,log:Log=()=>{}):Promise<ProviderManager>{
+ // Every provider and OAuth request passes here. Only the host is logged: paths can carry client ids.
+ const logged:Fetcher=async(input,init,policy)=>{
+  const started=Date.now(),url=input instanceof Request?input.url:String(input);
+  const line=(outcome:string,fields:Record<string,unknown>)=>log({event:'upstream',operation:'provider_http',host:URL.canParse(url)?new URL(url).hostname:undefined,outcome,...fields,latency_ms:Date.now()-started});
+  try{const response=await safeFetch(input,init,policy);line(response.ok?'success':'failure',{status:response.status});return response;}
+  catch(error){line('failure',{reason:safeReason(error,init?.signal??undefined)});throw error;}
+ };
+ const manager=new ProviderManager(hub,logged);hub.resolveConnectionCredential=(id)=>manager.resolveCredential(id);hub.nativeTools=(id)=>manager.nativeTools(id);hub.nativeCall=(id,name,args,signal)=>manager.nativeCall(id,name,args,signal);
  const route={preHandler:guard};
  app.get('/api/v1/connections',route,async()=>({connections:(hub.db.prepare('SELECT * FROM connection ORDER BY created_at').all() as Connection[]).map(publicConnection)}));
  app.post('/api/v1/connections',route,async(request,reply)=>{

@@ -56,6 +56,11 @@ services:
       - /tmp:rw,noexec,nosuid,size=64m
     restart: unless-stopped
     stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 volumes:
   state:
   secrets:

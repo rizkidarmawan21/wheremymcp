@@ -1,6 +1,7 @@
 import {tmpdir} from 'node:os';
 import {Client} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
+import type {Log} from '../log.js';
 import {z} from 'zod';
 
 const text=(max:number)=>z.string().max(max).refine(value=>!value.includes('\0'));
@@ -62,7 +63,7 @@ export class ProcessPool{
  private readonly timer:NodeJS.Timeout;
  private stopped=false;
  /** `allowed` tells whether the stored launch of a server is still the given one and may keep running. */
- constructor(private readonly allowed:(id:string,sealed:string)=>boolean){this.timer=setInterval(()=>this.sweep(),1000);this.timer.unref();}
+ constructor(private readonly allowed:(id:string,sealed:string)=>boolean,private readonly log:Log=()=>{}){this.timer=setInterval(()=>this.sweep(),1000);this.timer.unref();}
 
  async use<T>(id:string,sealed:string,launch:Launch,signal:AbortSignal,work:(client:Client)=>Promise<T>):Promise<T>{
   const entry=this.entry(id,sealed,launch);entry.running++;
@@ -96,9 +97,11 @@ export class ProcessPool{
   const keep=logSize+Math.max(0,...secrets.map(secret=>secret.length));
   transport.stderr!.on('data',(chunk:Buffer)=>{entry.log=redactSecrets(entry.log+chunk.toString('utf8'),secrets).slice(-keep);});
   const forget=()=>{if(this.entries.get(id)===entry)this.entries.delete(id);};
-  client.onclose=forget;
-  entry.ready=client.connect(transport,{timeout:startTimeout}).then(()=>client,async error=>{
-   forget();await client.close().catch(()=>{});
+  const event=(state:string)=>this.log({event:'stdio',request_id:undefined,server_id:id,state});
+  let running=false;
+  client.onclose=()=>{forget();if(running){running=false;event('exit');}};
+  entry.ready=client.connect(transport,{timeout:startTimeout}).then(()=>{running=true;event('start');return client;},async error=>{
+   event('start_failed');forget();await client.close().catch(()=>{});
    const reason=(error as NodeJS.ErrnoException).code==='ENOENT'?`Command not found: ${launch.command}`:hideSecretTail(redactSecrets(entry.log,secrets),secrets).slice(-logSize).trim()||'The process stopped or did not answer.';
    throw new StartError(redactSecrets(reason,secrets));
   });

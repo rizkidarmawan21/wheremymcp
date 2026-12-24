@@ -11,6 +11,7 @@ import {createApp} from '../src/app.js';
 import {exportConfig,importConfig,rotateMasterKey} from '../src/backup.js';
 import {loadConfig} from '../src/config.js';
 import {Hub} from '../src/core.js';
+import {managementToolPrefix} from '../src/management.js';
 import {hideSecretTail,metadataSecrets,redactSecrets,savedValue,secretArgs} from '../src/gateway/stdio.js';
 
 const password='Correct-horse.battery/staple-2026',secret='stdio-secret-canary',script=fileURLToPath(new URL('./fixtures/stdio-server.mjs',import.meta.url));
@@ -18,10 +19,11 @@ const alive=(pid:number)=>{try{process.kill(pid,0);return true;}catch{return fal
 async function until(check:()=>boolean,message:string){for(let i=0;i<100;i++){if(check())return;await new Promise(resolve=>setTimeout(resolve,50));}assert.fail(message);}
 
 async function fixture(t:any){
+ const lines:string[]=[];
  const port=await new Promise<number>(resolve=>{const probe=createServer().listen(0,'127.0.0.1',()=>{const {port}=probe.address() as {port:number};probe.close(()=>resolve(port));});});
  const dir=mkdtempSync(join(tmpdir(),'hub-stdio-')),key=randomBytes(32),config=loadConfig({HUB_DATA_DIR:dir,HUB_PORT:String(port)}),log=join(dir,'starts');
  writeFileSync(config.bootstrapTokenFile,'setup-test-token',{mode:0o600});writeFileSync(config.masterKeyFile,key,{mode:0o600});writeFileSync(log,'');
- const hub=new Hub(join(dir,'hub.sqlite'),key,config),app=await createApp(hub);await app.listen({host:'127.0.0.1',port});
+ const hub=new Hub(join(dir,'hub.sqlite'),key,config),app=await createApp(hub,line=>lines.push(line));await app.listen({host:'127.0.0.1',port});
  const headers={host:`127.0.0.1:${port}`};
  await app.inject({method:'POST',url:'/setup/claim',headers,payload:{setup_token:'setup-test-token',password}});
  const login=await app.inject({method:'POST',url:'/auth/session',headers,payload:{password}});
@@ -42,7 +44,7 @@ async function fixture(t:any){
  const grantAll=()=>{for(const tool of hub.db.prepare('SELECT * FROM tool WHERE enabled=1').all() as any[])hub.db.prepare('INSERT OR REPLACE INTO profile_grant SELECT id,?,NULL,? FROM profile').run(tool.id,tool.risk);};
  const inspect=async(client:Client,text='hi')=>JSON.parse(((await client.callTool({name:'local_tools__inspect',arguments:{text}})).content[0] as any).text);
  const starts=()=>readFileSync(log,'utf8').trim().split('\n').filter(Boolean).map(Number);
- return {dir,config,hub,app,send,ok,add,connect,grantAll,inspect,starts,close,launch};
+ return {lines,dir,config,hub,app,send,ok,add,connect,grantAll,inspect,starts,close,launch};
 }
 
 test('a command server runs one process without a shell, with only the owner\'s variables, and hides secrets',async t=>{
@@ -234,3 +236,47 @@ test('a placeholder for a saved variable is refused as a command or an argument'
  assert.equal(f.starts().length,0);
 });
 
+
+test('errors for a changed server and for too many tools are plain messages',async t=>{
+ const f=await fixture(t),server=await f.add();
+ await f.ok('POST',`upstreams/${server.id}/auto-approve-tools`,{trust_server:true});
+ const tool=f.hub.db.prepare('SELECT id FROM tool').pluck().get();
+ await f.ok('PATCH',`upstreams/${server.id}`,{args:[script,'--many'],password});
+ for(const [url,payload] of [[`upstreams/${server.id}/approve`,undefined],[`tools/${tool}/approve`,{risk:'read',enabled:true}]] as const){
+  const refused=await f.send('POST',url,payload);
+  assert.equal(refused.statusCode,403);assert.equal(refused.json().error,'live_refresh_required');assert.match(refused.json().message,/Use "Enable tools"/);
+ }
+ const many=await f.send('POST',`upstreams/${server.id}/refresh`);
+ assert.equal(many.statusCode,502);assert.equal(many.json().error,'too_many_tools');assert.match(many.json().message,/more than 256 tools.*Reduce the server's toolset/);
+ const manager=await f.connect(['read','write']);
+ const delegated=((await manager.callTool({name:managementToolPrefix+'server_refresh',arguments:{id:server.id}})).content[0] as any).text;
+ assert.deepEqual(Object.keys(JSON.parse(delegated)),['error','message','request_id']);assert.equal(JSON.parse(delegated).message,many.json().message);
+});
+
+test('requests, outbound calls and errors are logged with the request id, without secrets or error text',async t=>{
+ const f=await fixture(t),parsed=()=>f.lines.map(line=>JSON.parse(line));
+ const broken=await f.add({name:'Broken',args:[script,'--broken']});
+ const failed=await f.send('POST',`upstreams/${broken.id}/refresh?token=query-canary`);
+ assert.equal(failed.statusCode,502);assert.match(failed.body,/Cannot log in/);
+ const id=failed.json().request_id,own=parsed().filter(line=>line.request_id===id);
+ const {time,latency_ms,...error}=own.find(line=>line.event==='error');assert.ok(Date.parse(time));
+ assert.deepEqual(error,{event:'error',request_id:id,method:'POST',route:'/api/v1/upstreams/:id/refresh',status:502,reason:'upstream_start_failed',cause:'start_failed',server_id:broken.id});
+ assert.equal(own.find(line=>line.event==='request').status,502);
+ assert.equal(own.find(line=>line.event==='upstream').outcome,'failure');
+ assert.ok(parsed().some(line=>line.event==='stdio'&&line.state==='start_failed'&&line.server_id===broken.id));
+
+ const server=await f.add();await f.ok('POST',`upstreams/${server.id}/auto-approve-tools`,{trust_server:true});
+ f.grantAll();const client=await f.connect();await f.inspect(client,'argument-canary');
+ const call=parsed().find(line=>line.operation==='tool_call');
+ assert.equal(call.tool,'inspect');assert.equal(call.server_id,server.id);assert.equal(call.outcome,'success');
+ await until(()=>parsed().some(line=>line.event==='request'&&line.route==='/mcp'&&line.request_id===call.request_id),'The call shares the id of its request');
+ await f.ok('POST',`upstreams/${server.id}/disable`);
+ await until(()=>parsed().some(line=>line.state==='exit'&&line.server_id===server.id),'Exit is logged');
+ await f.app.inject({method:'GET',url:'/health/live'});
+ assert.equal(parsed().some(line=>line.route==='/health/live'),false);
+
+ t.mock.method(f.hub,'setting',()=>{throw new Error(`boom ${secret}\n    at ${secret}`);});
+ const crashed=await f.send('GET','settings');assert.equal(crashed.statusCode,500);
+ const internal=parsed().find(line=>line.event==='error'&&line.request_id===crashed.json().request_id);assert.equal(internal.error_class,'Error');assert.ok(internal.stack.length);
+ assert.doesNotMatch(f.lines.join(''),new RegExp(`${secret}|query-canary|argument-canary|Cannot log in|boom|${password}|Bearer`));
+});
