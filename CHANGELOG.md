@@ -2,6 +2,7 @@
 
 ## Unreleased — 0.1.0 candidate
 
+- Coolify Compose sets `HUB_SESSION_IDLE_MS` to 12 hours, so an idle owner dashboard session is no longer dropped after the 30-minute default.
 - Dashboard: a Guide page and an optional tour for new owners.
 - Owner login is throttled across all addresses. A browser that logged in earlier is not locked out by the throttle.
 - Management: delegated requests cannot lower tool risk, add private-network exceptions, or bind a stored connection outside its pinned origin.

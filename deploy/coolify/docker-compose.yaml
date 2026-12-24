@@ -17,6 +17,7 @@ services:
       HUB_PRIVATE_NETWORK: ${HUB_PRIVATE_NETWORK:-true}
       HUB_PUBLIC_MODE: ${HUB_PUBLIC_MODE:-false}
       HUB_TRUSTED_PROXIES: ${HUB_TRUSTED_PROXIES:-}
+      HUB_SESSION_IDLE_MS: ${HUB_SESSION_IDLE_MS:-43200000}
     volumes:
       - state:/data
       - secrets:/secrets
@@ -42,6 +43,7 @@ services:
       HUB_TRUSTED_PROXIES: ${HUB_TRUSTED_PROXIES:-}
       # Only the VPN reaches the setup page, so the setup token may last a day.
       HUB_BOOTSTRAP_TTL_MS: "86400000"
+      HUB_SESSION_IDLE_MS: ${HUB_SESSION_IDLE_MS:-43200000}
     # Published on the VPN address only, never on the public interface.
     ports:
       - "${VPN_ADDRESS:?}:${VPN_PORT:-8787}:8080"

@@ -9,6 +9,8 @@ This setup publishes the gateway only on the server's address in a private netwo
 
 Every device that the VPN lets through can reach the login page, so limit access in the VPN's rules. Agents use the same address, also on the server itself.
 
+The Compose file sets `HUB_SESSION_IDLE_MS` to 43200000 (12 hours), so an idle owner session lasts 12 hours. The owner session still ends 12 hours after login (`HUB_SESSION_TTL_MS`), whatever the activity.
+
 ## Use it from anywhere with NetBird Reverse Proxy
 
 A NetBird Reverse Proxy service gives the gateway an HTTPS address on the public internet.
