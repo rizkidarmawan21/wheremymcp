@@ -5,7 +5,7 @@ import { Hub, hashToken, httpError, SCHEMA_VERSION, type OwnerGuard } from './co
 import {managementScopes,verifyOwnerStepUp,isDelegated,assertDelegation} from './management.js';
 import {clientKinds,clientConfig} from './clients.js';
 import {pendingApprovals} from './gateway/pending.js';
-import {acceptClientToken,acceptedToken,chatQuestions,markClientToken,ownerToken,tokenVersion,undoClientToken} from './gateway/chat-confirm.js';
+import {acceptClientToken,acceptedToken,chatQuestions,markClientToken,ownerToken,tokenOrigin,tokenVersion,undoClientToken} from './gateway/chat-confirm.js';
 
 const idSchema=z.string().uuid();
 const profileInput=z.object({name:z.string().trim().min(1).max(100),slug:z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).optional()}).strict();
@@ -83,7 +83,7 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
     const token=`umcp_${randomBytes(32).toString('base64url')}`;hub.db.prepare("UPDATE client SET token_hash=?,status='active' WHERE id=?").run(hashToken(token),id);markClientToken(hub,id,hashToken(token),!isDelegated(request));hub.db.prepare('DELETE FROM approval WHERE client_id=?').run(id);hub.audit({principal:'owner',action:'client.rotate',resource:id});return {token};
   });
   // Lets a token issued before the chat mark existed get the mark. Only the owner, only for an active client that is
-  // not a management client, and only for the token version the owner saw.
+  // not a management client, not for a token a management client issued, and only for the token version the owner saw.
   app.post('/api/v1/clients/:id/chat-confirm/accept',route,async(request)=>{
     const id=params(request);
     if(isDelegated(request))throw httpError(403,'Only the owner can accept a token for chat confirmation');
@@ -95,6 +95,7 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
     hub.db.transaction(()=>{
       if(tokenVersion(client.token_hash)!==body.token_version)throw httpError(409,'The token changed. Reload and check it again.');
       if(ownerToken(hub,id,client.token_hash))throw httpError(409,'This token already asks in chat');
+      if(tokenOrigin(hub,id,client.token_hash)==='management')throw httpError(409,'A management client issued this token. Rotate it yourself to use chat confirmation.');
       acceptClientToken(hub,id,client.token_hash);
     })();
     hub.audit({principal:'owner',action:'client.chat_accept',resource:id});return {ok:true};

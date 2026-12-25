@@ -140,6 +140,9 @@ export async function restoreBackup(file:string,key:Buffer,target:string,options
         if(schemaVersion>=7)db.prepare('DELETE FROM trusted_device').run();
         // "Confirm deletes in chat" weakens a check, so a restored copy starts with it off.
         db.prepare("DELETE FROM settings WHERE key LIKE 'chat_confirm:%'").run();
+        // An owner's acceptance of a token does not go with a restored copy: its mark and the acceptance are removed.
+        for(const key of (db.prepare("SELECT key FROM settings WHERE key LIKE 'owner_token_accepted:%'").pluck().all() as string[]).filter(key=>key.startsWith('owner_token_accepted:')))
+          db.prepare('DELETE FROM settings WHERE key IN (?,?)').run(key,'owner_token:'+key.slice('owner_token_accepted:'.length));
         if(options.invalidateClients){db.prepare("UPDATE client SET status='revoked'").run();if(schemaVersion>=3)db.prepare("UPDATE management_client SET status='revoked'").run();}
       })();db.pragma('wal_checkpoint(TRUNCATE)');warnings=restoreWarnings(db);}finally{db.close();}
       const handle=await open(scratch,'r');try{await handle.sync();}finally{await handle.close();}

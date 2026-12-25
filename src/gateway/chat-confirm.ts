@@ -17,9 +17,12 @@ export function setChatConfirm(hub:Hub,upstreamId:string,on:boolean):void{
 const ownerKey=(clientId:string)=>'owner_token:'+clientId;
 // A mark the owner gave to a token issued before the mark existed. It holds the same hash as the mark.
 const acceptedKey=(clientId:string)=>'owner_token_accepted:'+clientId;
+// The hash of a token a management client created or rotated. The owner cannot accept such a token.
+const delegatedKey=(clientId:string)=>'delegated_token:'+clientId;
 export function markClientToken(hub:Hub,clientId:string,tokenHash:string,byOwner:boolean):void{
- hub.db.prepare('DELETE FROM settings WHERE key IN (?,?)').run(ownerKey(clientId),acceptedKey(clientId));
+ hub.db.prepare('DELETE FROM settings WHERE key IN (?,?,?)').run(ownerKey(clientId),acceptedKey(clientId),delegatedKey(clientId));
  if(byOwner)hub.setSetting(ownerKey(clientId),tokenHash);
+ else hub.setSetting(delegatedKey(clientId),tokenHash);
 }
 export const ownerToken=(hub:Hub,clientId:string,tokenHash:string|undefined):boolean=>!!tokenHash&&hub.setting(ownerKey(clientId))===tokenHash;
 // The version the owner sees and sends back when accepting. It is derived from the hash, so the hash stays on the server.
@@ -27,6 +30,16 @@ export const tokenVersion=(tokenHash:string):string=>createHash('sha256').update
 export const acceptedToken=(hub:Hub,clientId:string,tokenHash:string|undefined):boolean=>!!tokenHash&&hub.setting(acceptedKey(clientId))===tokenHash;
 export function acceptClientToken(hub:Hub,clientId:string,tokenHash:string):void{
  hub.setSetting(ownerKey(clientId),tokenHash);hub.setSetting(acceptedKey(clientId),tokenHash);
+}
+export type TokenOrigin='owner'|'management'|'unknown';
+// Who issued the current token. A token from before the marker has no marker: the latest create or rotate row of the
+// client says who issued it, and when no such row survives the origin is unknown.
+export function tokenOrigin(hub:Hub,clientId:string,tokenHash:string):TokenOrigin{
+ if(hub.setting(delegatedKey(clientId))===tokenHash)return 'management';
+ if(ownerToken(hub,clientId,tokenHash))return 'owner';
+ const principal=hub.db.prepare("SELECT principal FROM audit_event WHERE resource=? AND action IN ('client.create','client.rotate') ORDER BY ts DESC,rowid DESC LIMIT 1").pluck().get(clientId) as string|undefined;
+ if(principal===undefined)return 'unknown';
+ return principal.startsWith('management:')?'management':'owner';
 }
 export function undoClientToken(hub:Hub,clientId:string):void{
  hub.db.prepare('DELETE FROM settings WHERE key IN (?,?)').run(ownerKey(clientId),acceptedKey(clientId));

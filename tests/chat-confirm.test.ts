@@ -246,6 +246,19 @@ test('open questions are single use, signed and capped',t=>{
  assert.equal(questionText('s','t'.repeat(30),JSON.stringify({id:'x'.repeat(20)})),undefined,'a long tool name leaves less room');
 });
 
+test('restore drops the owner acceptances of a token, and the owner marks they set',async t=>{
+ const f=await fixture(t),older=await withoutMark(f,'older'),owned=await f.agent('owned');await f.chat(true);
+ await f.ok('POST',acceptPath(older.id),{token_version:(await offered(f)).find(c=>c.id===older.id)!.token_version});
+ assert.equal(marked(f,older.id),true);
+ const backup=await createEncryptedBackup(f.hub),target=join(f.config.dataDir,'restored-accept');
+ await restoreBackup(join(f.config.dataDir,'backups',backup.name),f.hub.key,target);
+ const restored=new Database(join(target,'hub.sqlite'),{readonly:true});
+ assert.equal(restored.prepare("SELECT count(*) FROM settings WHERE key LIKE 'owner_token_accepted:%' OR key=?").pluck().get('owner_token:'+older.id),0);
+ assert.equal(restored.prepare('SELECT count(*) FROM settings WHERE key=?').pluck().get('owner_token:'+owned.id),1,'owner-issued marks stay');
+ restored.close();
+ assert.equal(marked(f,older.id),true,'the running gateway is not touched');
+});
+
 test('restore and import come back with the switch off',async t=>{
  const f=await fixture(t);await f.chat(true);
  const exported=exportConfig(f.hub);
@@ -306,21 +319,63 @@ test('accept refuses management, revoked and expired clients',async t=>{
  assert.equal((await f.send('POST',acceptPath('00000000-0000-4000-8000-000000000000'),{token_version:'x'})).statusCode,404);
 });
 
-test('a rotated token: a stale version is refused and stores nothing; a management rotation drops the mark',async t=>{
+test('a rotated token: a stale version is refused; a management rotation keeps the owner out until the owner rotates',async t=>{
  const f=await fixture(t),boss=await manager(f),older=await withoutMark(f,'older');await f.chat(true);
  const seen=(await offered(f)).find(c=>c.id===older.id)!.token_version;
  const rotated=await boss.manage('client_rotate',{id:older.id});
- const stale=await f.send('POST',acceptPath(older.id),{token_version:seen});
- assert.equal(stale.statusCode,409);assert.equal(marked(f,older.id),false,'nothing stored');
- const fresh=(await offered(f)).find(c=>c.id===older.id)!.token_version;assert.notEqual(fresh,seen);
- await f.ok('POST',acceptPath(older.id),{token_version:fresh});assert.equal(marked(f,older.id),true);
- // A management rotation drops the mark. The mark held the old hash, so the new token does not inherit it.
+ assert.equal((await f.send('POST',acceptPath(older.id),{token_version:seen})).statusCode,409);assert.equal(marked(f,older.id),false,'nothing stored');
+ const fresh=(await offered(f)).find(c=>c.id===older.id)!;assert.notEqual(fresh.token_version,seen);assert.equal(fresh.origin,'management');
+ const refused=await f.send('POST',acceptPath(older.id),{token_version:fresh.token_version});
+ assert.equal(refused.statusCode,409,refused.body);assert.match(refused.json().message,/management client issued/);assert.equal(marked(f,older.id),false);
+ // The owner rotates it: the new token is the owner's, so it is marked and no longer listed.
+ await f.ok('POST',`/api/v1/clients/${older.id}/rotate`,{});
+ assert.equal(marked(f,older.id),true);assert.equal(f.hub.setting('delegated_token:'+older.id),undefined);
+ assert.equal((await offered(f)).some(c=>c.id===older.id),false);
+ assert.notEqual(rotated.token,older.token);
+});
+
+test('a token a management client rotated after the owner accepted it: the mark drops, and the owner cannot accept it again',async t=>{
+ const f=await fixture(t),boss=await manager(f),older=await withoutMark(f,'older');await f.chat(true);
+ await f.ok('POST',acceptPath(older.id),{token_version:(await offered(f)).find(c=>c.id===older.id)!.token_version});
  const again=await boss.manage('client_rotate',{id:older.id});
  assert.equal(marked(f,older.id),false);
  assert.equal((await f.send('POST',undoPath(older.id),undefined)).statusCode,409,'nothing left to undo');
  assert.equal((await f.as(again.token)(args)).code,'approval_required','no dialog for the new token');
- assert.equal((await f.send('POST',acceptPath(older.id),{token_version:fresh})).statusCode,409,'the old version is gone');
- assert.equal(rotated.token===again.token,false);
+ assert.equal((await offered(f)).find(c=>c.id===older.id)!.origin,'management');
+});
+
+test('a token a management client created is refused and shown without an accept',async t=>{
+ const f=await fixture(t),boss=await manager(f);await f.chat(true);
+ const made=await boss.manage('client_create',{name:'made by boss',kind:'claude',profile_id:profileId(f)});
+ const row=(await offered(f)).find(c=>c.id===made.client.id)!;
+ assert.equal(row.origin,'management');assert.equal(row.accepted,false);
+ assert.equal((await f.send('POST',acceptPath(made.client.id),{token_version:row.token_version})).statusCode,409);
+ assert.equal(marked(f,made.client.id),false);
+ assert.equal((await f.as(made.token)(args)).code,'approval_required','no dialog for a management-issued token');
+});
+
+test('origin of a token from before the marker comes from the latest audit row, or is unknown when none survives',async t=>{
+ const f=await fixture(t),boss=await manager(f),viaBoss=await withoutMark(f,'via boss'),noRow=await withoutMark(f,'no row'),mine=await withoutMark(f,'mine');await f.chat(true);
+ // Tokens from before the marker: no delegated marker, so only the audit rows decide.
+ await boss.manage('client_rotate',{id:viaBoss.id});
+ f.hub.db.prepare("DELETE FROM settings WHERE key LIKE 'delegated_token:%'").run();
+ f.hub.db.prepare("DELETE FROM audit_event WHERE resource=? AND action LIKE 'client.%'").run(noRow.id);
+ const byId=async()=>new Map((await offered(f)).map(c=>[c.id,c]));
+ let rows=await byId();
+ assert.equal(rows.get(viaBoss.id)!.origin,'management');assert.equal(rows.get(noRow.id)!.origin,'unknown');assert.equal(rows.get(mine.id)!.origin,'owner');
+ await f.send('POST',acceptPath(viaBoss.id),{token_version:rows.get(viaBoss.id)!.token_version});assert.equal(marked(f,viaBoss.id),false);
+ // An unknown origin is not refused: the owner accepts it on the confirm step, having been told the origin is unknown.
+ assert.equal((await f.send('POST',acceptPath(noRow.id),{token_version:rows.get(noRow.id)!.token_version})).statusCode,200);
+ assert.equal(marked(f,noRow.id),true);
+});
+
+test('delegated_token is cleared by an owner rotation; a management token never gets the owner mark',async t=>{
+ const f=await fixture(t),boss=await manager(f);
+ const made=await boss.manage('client_create',{name:'made',kind:'claude',profile_id:profileId(f)});
+ assert.equal(f.hub.setting('delegated_token:'+made.client.id)!==undefined,true);
+ assert.equal(marked(f,made.client.id),false);
+ await f.ok('POST',`/api/v1/clients/${made.client.id}/rotate`,{});
+ assert.equal(f.hub.setting('delegated_token:'+made.client.id),undefined);assert.equal(marked(f,made.client.id),true);
 });
 
 test('undo removes the mark, drops the open question, and works only on an accepted token',async t=>{
