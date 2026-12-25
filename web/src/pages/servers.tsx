@@ -6,6 +6,7 @@ import { attempt, useDialogs } from "@/components/dialogs"
 import { Form, initialValues, useOwnerFields, type FieldSpec } from "@/components/form"
 import { EmptyState, Load, PageHeader, ReloadButton, Status, type Tone } from "@/components/page"
 import { Button } from "@/components/ui/button"
+import { ChatConfirmClients } from "@/components/chat-confirm"
 import { Checkbox } from "@/components/ui/checkbox"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { FieldError } from "@/components/ui/field"
@@ -41,7 +42,7 @@ const chatField: FieldSpec = {
   label: "Confirm deletes in chat",
   type: "switch",
   value: false,
-  hint: "Delete calls ask you in the agent's own dialog. The gateway cannot check that a person answered: any client with the token can confirm without you, by raw HTTP or an Elicitation hook. Cancel, no answer, clients without a dialog and tokens you did not issue wait on the Approvals page. Rotate an older token once to use this.",
+  hint: "Delete calls ask in the agent's own dialog. The gateway cannot check that a person answered: whoever holds a token marked below can confirm without you, by raw HTTP or an Elicitation hook. Cancel, no answer, clients without a dialog and unmarked tokens wait on the Approvals page.",
 }
 
 async function enableTools(server: Server, allow_writes: boolean) {
@@ -190,7 +191,9 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
           {note}
         </p>
       ))}
-      <Form submit={submit} fields={shownFields} values={shownValues} onChange={(name, value) => setValues((previous) => ({ ...previous, [name]: value }))} onSubmit={submitForm} />
+      <Form submit={submit} fields={shownFields} values={shownValues} onChange={(name, value) => setValues((previous) => ({ ...previous, [name]: value }))} onSubmit={submitForm}>
+        {(values) => (server && values.chat_confirm ? <ChatConfirmClients server={server} /> : null)}
+      </Form>
     </div>
   )
 }

@@ -13,7 +13,7 @@ import {isStdio,launchSchema,launchSecrets,metadataSecrets,ProcessPool,redactSec
 import {gatewayToolName} from '../names.js';
 import {pendingApprovals,pendingLifetime,pendingMaxBytes,redactArguments,type PendingRequest} from './pending.js';
 import {safeReason,type Log} from '../log.js';
-import {chatConfirmOn,setChatConfirm,chatQuestions,questionText,questionLifetime,ownerToken} from './chat-confirm.js';
+import {acceptedToken,chatConfirmOn,setChatConfirm,chatQuestions,questionText,questionLifetime,ownerToken,tokenVersion} from './chat-confirm.js';
 export {safeFetch,validateTarget} from './network.js';
 
 type Upstream={id:string;name:string;url:string;connection_id:string|null;status:string;allowed_private_ips:string;timeout_ms:number;created_at:number;write_policy:'approve'|'allow';launch?:string|null};
@@ -332,6 +332,13 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   if(rebound||allowedChanged)hub.db.prepare('DELETE FROM approval WHERE tool_id IN (SELECT id FROM tool WHERE upstream_id=?)').run(u.id);
   audit('upstream.update',u.id);if(policy!==u.write_policy)audit('upstream.write_policy',u.id,'success',policy);if(allowedChanged&&(allowed as string[]).length)audit('upstream.private_exception',u.id,'success','exact_ip_allowlist');
   return {upstream:publicUpstream(getUpstream(u.id),req)};
+ });
+ // The clients that can use this server and lack the owner's mark, plus those marked by an accept. A management client never appears.
+ app.get('/api/v1/upstreams/:id/chat-confirm-clients',{preHandler:requireOwner},async req=>{
+  if(isDelegated(req))fail('owner_required_for_chat_confirm',403);
+  const u=getUpstream(identifier(req));
+  const rows=hub.db.prepare("SELECT DISTINCT c.id,c.name,c.kind,c.token_hash,c.management_scopes FROM client c JOIN profile_grant g ON g.profile_id=c.profile_id JOIN tool t ON t.id=g.tool_id WHERE t.upstream_id=? AND c.status='active' AND (c.expires_at IS NULL OR c.expires_at>?) ORDER BY c.name,c.id").all(u.id,Date.now()) as {id:string;name:string;kind:string;token_hash:string;management_scopes:string}[];
+  return {clients:rows.filter(c=>!JSON.parse(c.management_scopes).length).filter(c=>!ownerToken(hub,c.id,c.token_hash)||acceptedToken(hub,c.id,c.token_hash)).map(c=>({id:c.id,name:c.name,kind:c.kind,token_version:tokenVersion(c.token_hash),accepted:acceptedToken(hub,c.id,c.token_hash)}))};
  });
  app.delete('/api/v1/upstreams/:id',{preHandler:requireOwner},async req=>{
   const u=getUpstream(identifier(req));

@@ -1,4 +1,4 @@
-import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
+import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import type {Hub} from '../core.js';
 
 // "Confirm deletes in chat": the client program shows the question and reports the answer. The gateway cannot check
@@ -15,11 +15,23 @@ export function setChatConfirm(hub:Hub,upstreamId:string,on:boolean):void{
 // asked about: not one a management client created or rotated, and not one whose issuer is not on record. The mark
 // holds the token hash, so it does not carry over to any later token.
 const ownerKey=(clientId:string)=>'owner_token:'+clientId;
+// A mark the owner gave to a token issued before the mark existed. It holds the same hash as the mark.
+const acceptedKey=(clientId:string)=>'owner_token_accepted:'+clientId;
 export function markClientToken(hub:Hub,clientId:string,tokenHash:string,byOwner:boolean):void{
- if(byOwner){hub.setSetting(ownerKey(clientId),tokenHash);return;}
- hub.db.prepare('DELETE FROM settings WHERE key=?').run(ownerKey(clientId));
+ hub.db.prepare('DELETE FROM settings WHERE key IN (?,?)').run(ownerKey(clientId),acceptedKey(clientId));
+ if(byOwner)hub.setSetting(ownerKey(clientId),tokenHash);
 }
 export const ownerToken=(hub:Hub,clientId:string,tokenHash:string|undefined):boolean=>!!tokenHash&&hub.setting(ownerKey(clientId))===tokenHash;
+// The version the owner sees and sends back when accepting. It is derived from the hash, so the hash stays on the server.
+export const tokenVersion=(tokenHash:string):string=>createHash('sha256').update('chat-confirm-version:'+tokenHash).digest('base64url').slice(0,16);
+export const acceptedToken=(hub:Hub,clientId:string,tokenHash:string|undefined):boolean=>!!tokenHash&&hub.setting(acceptedKey(clientId))===tokenHash;
+export function acceptClientToken(hub:Hub,clientId:string,tokenHash:string):void{
+ hub.setSetting(ownerKey(clientId),tokenHash);hub.setSetting(acceptedKey(clientId),tokenHash);
+}
+export function undoClientToken(hub:Hub,clientId:string):void{
+ hub.db.prepare('DELETE FROM settings WHERE key IN (?,?)').run(ownerKey(clientId),acceptedKey(clientId));
+ chatQuestions(hub).dropClient(clientId);
+}
 
 export const questionLifetime=10*60_000;
 export const questionsPerClient=10,questionsTotal=50;
@@ -55,6 +67,7 @@ export class ChatQuestions{
  }
  drop(key:string):void{for(const[nonce,q]of this.entries)if(q.key===key)this.entries.delete(nonce);}
  dropTools(toolIds:Set<string>):void{for(const[nonce,q]of this.entries)if(toolIds.has(q.toolId))this.entries.delete(nonce);}
+ dropClient(clientId:string):void{for(const[nonce,q]of this.entries)if(q.clientId===clientId)this.entries.delete(nonce);}
  clear():void{this.entries.clear();}
 }
 const stores=new WeakMap<object,ChatQuestions>();

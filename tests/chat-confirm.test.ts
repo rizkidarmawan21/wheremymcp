@@ -259,3 +259,100 @@ test('restore and import come back with the switch off',async t=>{
  other.setSetting('chat_confirm:'+f.server.id,'true');importConfig(other,exported);
  assert.equal(other.setting('chat_confirm:'+f.server.id),undefined);
 });
+
+const acceptPath=(id:string)=>`/api/v1/clients/${id}/chat-confirm/accept`,undoPath=(id:string)=>`/api/v1/clients/${id}/chat-confirm/undo`;
+const offered=async(f:any)=>(await f.ok('GET',`/api/v1/upstreams/${f.server.id}/chat-confirm-clients`)).clients as {id:string;name:string;token_version:string;accepted:boolean}[];
+const profileId=(f:any)=>(f.hub.db.prepare('SELECT id FROM profile WHERE is_default=1').get() as any).id as string;
+// A management client with read and write scopes, and a function that runs its management tools.
+async function manager(f:any){
+ const {client,token}=await f.ok('POST','/api/v1/clients',{name:'manager',kind:'claude',profile_id:profileId(f)});
+ f.hub.db.prepare('UPDATE client SET management_scopes=? WHERE id=?').run('["read","write"]',client.id);
+ const sdk=new Client({name:'m',version:'1'},{versionNegotiation:{mode:'auto'}});f.sdks.push(sdk);
+ await sdk.connect(new StreamableHTTPClientTransport(new URL(f.config.origin+'/mcp'),{requestInit:{headers:{authorization:'Bearer '+token}}}));
+ const names=(await sdk.listTools()).tools.map(tool=>tool.name);
+ const manage=async(operation:string,input:Record<string,unknown>)=>{const result=await sdk.callTool({name:names.find(name=>name.endsWith(operation))!,arguments:input}) as any;assert.ok(!result.isError,JSON.stringify(result));return JSON.parse(result.content[0].text);};
+ return {id:client.id as string,token:token as string,manage};
+}
+const marked=(f:any,id:string)=>f.hub.setting('owner_token:'+id)!==undefined;
+const withoutMark=async(f:any,name:string)=>{const agent=await f.agent(name);f.hub.db.prepare('DELETE FROM settings WHERE key=?').run('owner_token:'+agent.id);return agent;};
+
+test('accept and undo refuse a management token, and the list does not open to it',async t=>{
+ const f=await fixture(t),boss=await manager(f),older=await withoutMark(f,'older');await f.chat(true);
+ const version=(await offered(f)).find(c=>c.id===older.id)!.token_version;
+ const bearer={authorization:'Bearer '+boss.token};
+ for(const [method,url,payload] of [['POST',acceptPath(older.id),{token_version:version}],['POST',undoPath(older.id),undefined],['GET',`/api/v1/upstreams/${f.server.id}/chat-confirm-clients`,undefined]] as const){
+  const res=await f.send(method,url,payload,bearer);assert.ok([401,403].includes(res.statusCode),`${method} ${url} ${res.statusCode}`);
+ }
+ assert.equal(marked(f,older.id),false,'no mark from a management token');
+ await f.ok('POST',acceptPath(older.id),{token_version:version});assert.equal(marked(f,older.id),true);
+ assert.equal((await f.send('POST',undoPath(older.id),undefined,bearer)).statusCode>=400,true);
+ assert.equal(marked(f,older.id),true,'no undo from a management token');
+ assert.equal((await older.call(args)).code,'ask');
+});
+
+test('accept refuses management, revoked and expired clients',async t=>{
+ const f=await fixture(t),boss=await manager(f),revoked=await withoutMark(f,'revoked'),expired=await withoutMark(f,'expired');
+ const refusedWith=async(id:string,version:string,code:number)=>assert.equal((await f.send('POST',acceptPath(id),{token_version:version})).statusCode,code);
+ const versionOf=async(id:string)=>(await offered(f)).find(c=>c.id===id)?.token_version??'';
+ assert.equal(await versionOf(boss.id),'','a management client is not offered');
+ f.hub.db.prepare('DELETE FROM settings WHERE key=?').run('owner_token:'+boss.id);
+ await refusedWith(boss.id,'anything',409);assert.equal(marked(f,boss.id),false);
+ const revokedVersion=await versionOf(revoked.id);await f.ok('POST',`/api/v1/clients/${revoked.id}/revoke`,{});
+ await refusedWith(revoked.id,revokedVersion,409);assert.equal(marked(f,revoked.id),false);
+ assert.equal((await fetch(f.config.origin+'/mcp',{method:'POST',headers:{authorization:'Bearer '+revoked.token,'content-type':'application/json',accept:'application/json, text/event-stream'},body:'{}'})).status,401,'a revoked token is refused');
+ f.hub.db.prepare('UPDATE client SET expires_at=? WHERE id=?').run(Date.now()-1000,expired.id);
+ await refusedWith(expired.id,'anything',409);assert.equal(marked(f,expired.id),false);
+ assert.equal((await f.send('POST',acceptPath(revoked.id),{})).statusCode,400,'the version is required');
+ assert.equal((await f.send('POST',acceptPath('00000000-0000-4000-8000-000000000000'),{token_version:'x'})).statusCode,404);
+});
+
+test('a rotated token: a stale version is refused and stores nothing; a management rotation drops the mark',async t=>{
+ const f=await fixture(t),boss=await manager(f),older=await withoutMark(f,'older');await f.chat(true);
+ const seen=(await offered(f)).find(c=>c.id===older.id)!.token_version;
+ const rotated=await boss.manage('client_rotate',{id:older.id});
+ const stale=await f.send('POST',acceptPath(older.id),{token_version:seen});
+ assert.equal(stale.statusCode,409);assert.equal(marked(f,older.id),false,'nothing stored');
+ const fresh=(await offered(f)).find(c=>c.id===older.id)!.token_version;assert.notEqual(fresh,seen);
+ await f.ok('POST',acceptPath(older.id),{token_version:fresh});assert.equal(marked(f,older.id),true);
+ // A management rotation drops the mark. The mark held the old hash, so the new token does not inherit it.
+ const again=await boss.manage('client_rotate',{id:older.id});
+ assert.equal(marked(f,older.id),false);
+ assert.equal((await f.send('POST',undoPath(older.id),undefined)).statusCode,409,'nothing left to undo');
+ assert.equal((await f.as(again.token)(args)).code,'approval_required','no dialog for the new token');
+ assert.equal((await f.send('POST',acceptPath(older.id),{token_version:fresh})).statusCode,409,'the old version is gone');
+ assert.equal(rotated.token===again.token,false);
+});
+
+test('undo removes the mark, drops the open question, and works only on an accepted token',async t=>{
+ const f=await fixture(t),older=await withoutMark(f,'older'),owned=await f.agent('owned');await f.chat(true);
+ const version=(await offered(f)).find(c=>c.id===older.id)!.token_version;
+ await f.ok('POST',acceptPath(older.id),{token_version:version});
+ const question=await older.call(args);assert.equal(question.code,'ask');
+ await f.ok('POST',undoPath(older.id),undefined);
+ assert.equal(marked(f,older.id),false);
+ assert.equal((await older.call(args,{state:question.state,answer:accept})).code,'approval_required','question dropped');
+ assert.equal(f.calls(),0);
+ assert.equal((await f.send('POST',undoPath(older.id),undefined)).statusCode,409,'undo once');
+ assert.equal((await f.send('POST',undoPath(owned.id),undefined)).statusCode,409,'an owner-issued token was not accepted');
+ assert.equal(marked(f,owned.id),true,'the owner mark stays');
+ assert.equal((await f.send('POST',acceptPath(owned.id),{token_version:(await offered(f)).find(c=>c.id===owned.id)?.token_version??'x'})).statusCode,409,'already marked');
+});
+
+test('full flow: an old token gets no dialog, the owner accepts, and the same token gets the dialog',async t=>{
+ const f=await fixture(t),older=await withoutMark(f,'older');await f.chat(true);
+ const first=await older.call(args);assert.equal(first.code,'approval_required','no dialog without the mark');
+ assert.deepEqual(f.audits('approval.ask'),[]);
+ const row=(await offered(f)).find(c=>c.id===older.id)!;assert.equal(row.accepted,false);
+ assert.equal(JSON.stringify(await offered(f)).includes(older.token),false,'no token in the list');
+ await f.ok('POST',acceptPath(older.id),{token_version:row.token_version});
+ assert.equal((await offered(f)).find(c=>c.id===older.id)!.accepted,true);
+ const asked=await older.call(args);assert.equal(asked.code,'ask');
+ assert.equal((await older.call(args,{state:asked.state,answer:accept})).code,'success');assert.equal(f.calls(),1);
+ const audit=f.hub.db.prepare("SELECT action,resource,detail FROM audit_event WHERE action LIKE 'client.chat_%'").all() as any[];
+ assert.deepEqual(audit.map(e=>e.action),['client.chat_accept']);
+ const hash=hashToken(older.token);
+ assert.equal(JSON.stringify(f.hub.db.prepare('SELECT * FROM audit_event').all()).includes(hash)||JSON.stringify(f.hub.db.prepare('SELECT * FROM audit_event').all()).includes(older.token),false,'no token or hash in the audit');
+ await f.ok('POST',undoPath(older.id),undefined);
+ assert.deepEqual((f.hub.db.prepare("SELECT action FROM audit_event WHERE action LIKE 'client.chat_%' ORDER BY ts").all() as any[]).map(e=>e.action),['client.chat_accept','client.chat_undo']);
+ assert.equal((await older.call(args)).code,'approval_required','back to the Approvals page');
+});

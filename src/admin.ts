@@ -5,7 +5,7 @@ import { Hub, hashToken, httpError, SCHEMA_VERSION, type OwnerGuard } from './co
 import {managementScopes,verifyOwnerStepUp,isDelegated,assertDelegation} from './management.js';
 import {clientKinds,clientConfig} from './clients.js';
 import {pendingApprovals} from './gateway/pending.js';
-import {chatQuestions,markClientToken} from './gateway/chat-confirm.js';
+import {acceptClientToken,acceptedToken,chatQuestions,markClientToken,ownerToken,tokenVersion,undoClientToken} from './gateway/chat-confirm.js';
 
 const idSchema=z.string().uuid();
 const profileInput=z.object({name:z.string().trim().min(1).max(100),slug:z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).optional()}).strict();
@@ -81,6 +81,31 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
     // Delegated rotation must never reveal a token that carries management authority.
     if(JSON.parse(client.management_scopes).length)await verifyOwnerStepUp(hub,request,z.object({password:z.string().max(1024).optional(),totp:z.string().max(10).optional()}).strict().parse(request.body??{}));
     const token=`umcp_${randomBytes(32).toString('base64url')}`;hub.db.prepare("UPDATE client SET token_hash=?,status='active' WHERE id=?").run(hashToken(token),id);markClientToken(hub,id,hashToken(token),!isDelegated(request));hub.db.prepare('DELETE FROM approval WHERE client_id=?').run(id);hub.audit({principal:'owner',action:'client.rotate',resource:id});return {token};
+  });
+  // Lets a token issued before the chat mark existed get the mark. Only the owner, only for an active client that is
+  // not a management client, and only for the token version the owner saw.
+  app.post('/api/v1/clients/:id/chat-confirm/accept',route,async(request)=>{
+    const id=params(request);
+    if(isDelegated(request))throw httpError(403,'Only the owner can accept a token for chat confirmation');
+    const body=z.object({token_version:z.string().min(1).max(64)}).strict().parse(request.body);
+    const client=hub.db.prepare('SELECT status,expires_at,management_scopes,token_hash FROM client WHERE id=?').get(id) as any;
+    if(!client)throw httpError(404,'Client not found');
+    if(client.status!=='active'||(client.expires_at!==null&&client.expires_at<=Date.now()))throw httpError(409,'Only an active client can accept chat confirmation');
+    if(JSON.parse(client.management_scopes).length)throw httpError(409,'A management client always uses the Approvals page');
+    hub.db.transaction(()=>{
+      if(tokenVersion(client.token_hash)!==body.token_version)throw httpError(409,'The token changed. Reload and check it again.');
+      if(ownerToken(hub,id,client.token_hash))throw httpError(409,'This token already asks in chat');
+      acceptClientToken(hub,id,client.token_hash);
+    })();
+    hub.audit({principal:'owner',action:'client.chat_accept',resource:id});return {ok:true};
+  });
+  app.post('/api/v1/clients/:id/chat-confirm/undo',route,async(request)=>{
+    const id=params(request);
+    if(isDelegated(request))throw httpError(403,'Only the owner can undo chat confirmation for a token');
+    const client=hub.db.prepare('SELECT token_hash FROM client WHERE id=?').get(id) as any;
+    if(!client)throw httpError(404,'Client not found');
+    if(!acceptedToken(hub,id,client.token_hash))throw httpError(409,'Chat confirmation was not accepted for the current token');
+    undoClientToken(hub,id);hub.audit({principal:'owner',action:'client.chat_undo',resource:id});return {ok:true};
   });
   app.get('/api/v1/clients/:id/config',route,async(request)=>{
     const id=params(request),client=hub.db.prepare('SELECT kind FROM client WHERE id=?').get(id) as any;if(!client)throw httpError(404,'Client not found');
