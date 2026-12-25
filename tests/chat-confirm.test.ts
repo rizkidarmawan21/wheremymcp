@@ -11,7 +11,7 @@ import {Client,StreamableHTTPClientTransport} from '@modelcontextprotocol/client
 import {createApp} from '../src/app.js';
 import {loadConfig} from '../src/config.js';
 import {Hub,hashToken} from '../src/core.js';
-import {ChatQuestions,questionLifetime,questionsPerClient,questionsTotal,questionText,type Question} from '../src/gateway/chat-confirm.js';
+import {ChatQuestions,managementBucketFull,questionLifetime,questionsPerClient,questionsTotal,questionText,tokenOrigin,type Question} from '../src/gateway/chat-confirm.js';
 import {forgetConnectionApprovals} from '../src/gateway/pending.js';
 import Database from 'better-sqlite3';
 import {createEncryptedBackup,restoreBackup,exportConfig,importConfig} from '../src/backup.js';
@@ -367,6 +367,25 @@ test('origin of a token from before the marker comes from the latest audit row, 
  // An unknown origin is not refused: the owner accepts it on the confirm step, having been told the origin is unknown.
  assert.equal((await f.send('POST',acceptPath(noRow.id),{token_version:rows.get(noRow.id)!.token_version})).statusCode,200);
  assert.equal(marked(f,noRow.id),true);
+});
+
+test('an owner row behind a full management audit bucket is unknown, not owner',async t=>{
+ const f=await fixture(t),boss=await manager(f),older=await withoutMark(f,'older'),hash=hashToken(older.token);
+ // The latest create or rotate row of this client is the owner's: owner while the management bucket has room.
+ assert.equal(tokenOrigin(f.hub,older.id,hash,false),'owner');
+ assert.equal(tokenOrigin(f.hub,older.id,hash,true),'unknown','a management rotate may have been evicted');
+ // A management row that survives still decides, whatever the bucket holds.
+ const rotated=await boss.manage('client_rotate',{id:older.id});
+ assert.equal(tokenOrigin(f.hub,older.id,hashToken(rotated.token),true),'management');
+ // The cap check counts management rows up to the cap, so a small cap stands in for the real one.
+ const insert=f.hub.db.prepare('INSERT INTO audit_event(id,ts,principal,action,resource,outcome,detail) VALUES(?,?,?,?,?,?,?)');
+ const flood=(count:number)=>{for(let i=0;i<count;i++)insert.run(randomUUID(),Date.now(),'management:flood','tool.call','x','success','');};
+ const used=f.hub.db.prepare("SELECT count(*) FROM audit_event WHERE substr(principal,1,11)='management:'").pluck().get() as number,cap=used+3;
+ flood(2);assert.equal(managementBucketFull(f.hub,cap),false);
+ flood(1);assert.equal(managementBucketFull(f.hub,cap),true);
+ // The real cap is far above these rows, so the default check says the bucket has room.
+ assert.equal(managementBucketFull(f.hub),false);
+ assert.equal(tokenOrigin(f.hub,older.id,hashToken(rotated.token)),'management');
 });
 
 test('delegated_token is cleared by an owner rotation; a management token never gets the owner mark',async t=>{

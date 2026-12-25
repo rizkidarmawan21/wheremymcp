@@ -18,7 +18,7 @@ export function equalSecret(a: string, b: string): boolean { return timingSafeEq
 export const SCHEMA_VERSION = 7;
 // Newest rows kept per bucket: owner and system each, delegated management principals, and one shared bucket for all other principals.
 const auditRowsOwnerOrSystem = 100000;
-const auditRowsManagement = 100000;
+export const auditRowsManagement = 100000;
 const auditRowsShared = 100000;
 
 const schema = `

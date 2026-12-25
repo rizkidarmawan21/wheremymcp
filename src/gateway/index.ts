@@ -13,7 +13,7 @@ import {isStdio,launchSchema,launchSecrets,metadataSecrets,ProcessPool,redactSec
 import {gatewayToolName} from '../names.js';
 import {pendingApprovals,pendingLifetime,pendingMaxBytes,redactArguments,type PendingRequest} from './pending.js';
 import {safeReason,type Log} from '../log.js';
-import {acceptedToken,chatConfirmOn,setChatConfirm,chatQuestions,questionText,questionLifetime,ownerToken,tokenOrigin,tokenVersion} from './chat-confirm.js';
+import {acceptedToken,chatConfirmOn,setChatConfirm,chatQuestions,questionText,questionLifetime,managementBucketFull,ownerToken,tokenOrigin,tokenVersion} from './chat-confirm.js';
 export {safeFetch,validateTarget} from './network.js';
 
 type Upstream={id:string;name:string;url:string;connection_id:string|null;status:string;allowed_private_ips:string;timeout_ms:number;created_at:number;write_policy:'approve'|'allow';launch?:string|null};
@@ -339,8 +339,9 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   const u=getUpstream(identifier(req));
   const rows=hub.db.prepare("SELECT DISTINCT c.id,c.name,c.kind,c.token_hash,c.management_scopes FROM client c JOIN profile_grant g ON g.profile_id=c.profile_id JOIN tool t ON t.id=g.tool_id WHERE t.upstream_id=? AND c.status='active' AND (c.expires_at IS NULL OR c.expires_at>?) ORDER BY c.name,c.id").all(u.id,Date.now()) as {id:string;name:string;kind:string;token_hash:string;management_scopes:string}[];
   // An accepted mark covers every server with the switch on that the client can use, now or later: these are named per row.
+  const managementFull=managementBucketFull(hub);
   const covered=hub.db.prepare("SELECT DISTINCT u.name FROM upstream u JOIN tool t ON t.upstream_id=u.id JOIN profile_grant g ON g.tool_id=t.id JOIN client c ON c.profile_id=g.profile_id WHERE c.id=? AND EXISTS(SELECT 1 FROM settings s WHERE s.key='chat_confirm:'||u.id AND s.value='true') ORDER BY u.name").pluck();
-  return {clients:rows.filter(c=>!JSON.parse(c.management_scopes).length).filter(c=>!ownerToken(hub,c.id,c.token_hash)||acceptedToken(hub,c.id,c.token_hash)).map(c=>({id:c.id,name:c.name,kind:c.kind,token_version:tokenVersion(c.token_hash),accepted:acceptedToken(hub,c.id,c.token_hash),origin:tokenOrigin(hub,c.id,c.token_hash),servers:covered.all(c.id) as string[]}))};
+  return {clients:rows.filter(c=>!JSON.parse(c.management_scopes).length).filter(c=>!ownerToken(hub,c.id,c.token_hash)||acceptedToken(hub,c.id,c.token_hash)).map(c=>({id:c.id,name:c.name,kind:c.kind,token_version:tokenVersion(c.token_hash),accepted:acceptedToken(hub,c.id,c.token_hash),origin:tokenOrigin(hub,c.id,c.token_hash,managementFull),servers:covered.all(c.id) as string[]}))};
  });
  app.delete('/api/v1/upstreams/:id',{preHandler:requireOwner},async req=>{
   const u=getUpstream(identifier(req));

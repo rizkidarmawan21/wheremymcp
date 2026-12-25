@@ -1,5 +1,5 @@
 import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
-import type {Hub} from '../core.js';
+import {auditRowsManagement,type Hub} from '../core.js';
 
 // "Confirm deletes in chat": the client program shows the question and reports the answer. The gateway cannot check
 // that a person gave it, so the switch is off unless the owner turns it on for a server.
@@ -34,12 +34,17 @@ export function acceptClientToken(hub:Hub,clientId:string,tokenHash:string):void
 export type TokenOrigin='owner'|'management'|'unknown';
 // Who issued the current token. A token from before the marker has no marker: the latest create or rotate row of the
 // client says who issued it, and when no such row survives the origin is unknown.
-export function tokenOrigin(hub:Hub,clientId:string,tokenHash:string):TokenOrigin{
+// At its cap the management group of the audit log drops its oldest rows (core.ts prune). Then an older management rotate
+// may be gone, so an owner row found behind it proves nothing.
+export const managementBucketFull=(hub:Hub,cap:number=auditRowsManagement):boolean=>
+ (hub.db.prepare("SELECT count(*) FROM (SELECT 1 FROM audit_event WHERE substr(principal,1,11)='management:' LIMIT ?)").pluck().get(cap) as number)>=cap;
+export function tokenOrigin(hub:Hub,clientId:string,tokenHash:string,managementFull:boolean=managementBucketFull(hub)):TokenOrigin{
  if(hub.setting(delegatedKey(clientId))===tokenHash)return 'management';
  if(ownerToken(hub,clientId,tokenHash))return 'owner';
  const principal=hub.db.prepare("SELECT principal FROM audit_event WHERE resource=? AND action IN ('client.create','client.rotate') ORDER BY ts DESC,rowid DESC LIMIT 1").pluck().get(clientId) as string|undefined;
  if(principal===undefined)return 'unknown';
- return principal.startsWith('management:')?'management':'owner';
+ if(principal.startsWith('management:'))return 'management';
+ return managementFull?'unknown':'owner';
 }
 export function undoClientToken(hub:Hub,clientId:string):void{
  hub.db.prepare('DELETE FROM settings WHERE key IN (?,?)').run(ownerKey(clientId),acceptedKey(clientId));
