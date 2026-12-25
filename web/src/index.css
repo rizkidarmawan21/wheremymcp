@@ -177,10 +177,11 @@
 
 /* Fingers need larger targets than the compact desktop sizes. */
 @media (pointer: coarse) {
-  :is([data-slot="button"], [data-slot="sidebar-trigger"], [data-slot="input"], [data-slot="input-group"], [data-slot="native-select"], [data-slot="sidebar-menu-button"], [data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-trigger"], [data-slot="tabs-trigger"], [data-slot="toggle-group-item"]) {
+  /* A Button rendered with asChild takes the data-slot of the component it wraps, so those slots are listed too. */
+  :is([data-slot="button"], [data-slot="alert-dialog-action"], [data-slot="alert-dialog-cancel"], [data-slot="dialog-close"], [data-slot="sidebar-trigger"], [data-slot="input"], [data-slot="input-group"], [data-slot="native-select"], [data-slot="sidebar-menu-button"], [data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-trigger"], [data-slot="tabs-trigger"], [data-slot="toggle-group-item"]) {
     min-height: 2.75rem;
   }
-  :is([data-slot="button"], [data-slot="sidebar-trigger"], [data-slot="dropdown-menu-trigger"])[data-size^="icon"] {
+  :is([data-slot="button"], [data-slot="sidebar-trigger"], [data-slot="dropdown-menu-trigger"], [data-slot="dialog-close"])[data-size^="icon"] {
     min-width: 2.75rem;
   }
   [data-slot="tabs-list"] {

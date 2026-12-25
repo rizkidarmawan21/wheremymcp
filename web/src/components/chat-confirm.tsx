@@ -63,7 +63,7 @@ export function ChatConfirmClients({ server }: { server: Server }) {
                       <p className="text-sm">Issued by a management client. Rotate it yourself in Agent clients to use chat confirmation.</p>
                     )}
                     {client.origin === "unknown" && (
-                      <p className="text-sm">Origin unknown: no audit record of who issued it survives. Accept only if you issued it.</p>
+                      <p className="text-sm">The origin cannot be confirmed: the audit log does not show who issued this token. Accept only if you issued it.</p>
                     )}
                   </div>
                   {client.accepted ? (
@@ -91,7 +91,7 @@ export function ChatConfirmClients({ server }: { server: Server }) {
                       onClick={() =>
                         dialogs?.confirm({
                           title: `Accept the token of ${client.name}?`,
-                          description: `Whoever holds this token can confirm a delete without a person, on every server where Confirm deletes in chat is on and this client can use it: ${names(client.servers)}, and any added later. Undo removes it everywhere.${client.origin === "unknown" ? " Its origin is unknown, so accept only a token you issued." : ""}`,
+                          description: `Whoever holds this token can confirm a delete without a person, on every server where Confirm deletes in chat is on and this client can use it: ${names(client.servers)}, and any added later. Undo removes it everywhere.${client.origin === "unknown" ? " Its origin cannot be confirmed, so accept only a token you issued." : ""}`,
                           action: "Accept token",
                           run: () =>
                             change(
