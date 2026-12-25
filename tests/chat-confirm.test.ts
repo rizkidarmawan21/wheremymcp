@@ -1,0 +1,209 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Server,createMcpHandler} from '@modelcontextprotocol/server';
+import {toNodeHandler} from '@modelcontextprotocol/node';
+import {Client,StreamableHTTPClientTransport} from '@modelcontextprotocol/client';
+import {createApp} from '../src/app.js';
+import {loadConfig} from '../src/config.js';
+import {Hub,hashToken} from '../src/core.js';
+import {ChatQuestions,questionLifetime,questionsPerClient,questionsTotal,questionText,type Question} from '../src/gateway/chat-confirm.js';
+import {forgetConnectionApprovals} from '../src/gateway/pending.js';
+import Database from 'better-sqlite3';
+import {createEncryptedBackup,restoreBackup,exportConfig,importConfig} from '../src/backup.js';
+
+const sessionToken='owner-session-token',csrf='owner-csrf-token';
+
+async function fixture(t:any){
+ let calls=0;
+ const handler=createMcpHandler(()=>{
+  const server=new Server({name:'fake',version:'1'},{capabilities:{tools:{}}});
+  const schema={type:'object' as const,properties:{id:{type:'string'},password:{type:'string'}},required:['id'],additionalProperties:false};
+  server.setRequestHandler('tools/list',()=>({tools:[{name:'thing-delete',inputSchema:schema},{name:'other-delete',inputSchema:schema},{name:'thing-update',inputSchema:schema}]}));
+  server.setRequestHandler('tools/call',()=>{calls++;return {content:[{type:'text',text:'done'}]};});return server;
+ });
+ const node=toNodeHandler(handler),upstream=createServer((req,res)=>void node(req,res));
+ await new Promise<void>(resolve=>upstream.listen(0,'127.0.0.1',resolve));
+ const probe=createServer();await new Promise<void>(resolve=>probe.listen(0,'127.0.0.1',resolve));const port=(probe.address() as any).port;await new Promise<void>(resolve=>probe.close(()=>resolve()));
+ const dir=await mkdtemp(join(tmpdir(),'wheremymcp-chat-')),config=loadConfig({HUB_DATA_DIR:dir,HUB_PORT:String(port)}),key=randomBytes(32);
+ await writeFile(config.masterKeyFile,key,{mode:0o600});
+ let hub=new Hub(join(dir,'hub.sqlite'),key,config),app=await createApp(hub);await app.listen({host:'127.0.0.1',port});
+ const sdks:Client[]=[];
+ t.after(async()=>{await Promise.all(sdks.map(c=>c.close().catch(()=>{})));await app.close();hub.close();await handler.close();upstream.closeAllConnections();await new Promise<void>(resolve=>upstream.close(()=>resolve()));await rm(dir,{recursive:true,force:true});});
+ hub.db.prepare('INSERT INTO session VALUES(?,?,?,?,?,?,?)').run(randomUUID(),hashToken(sessionToken),hashToken(csrf),csrf,Date.now(),Date.now(),Date.now()+3600_000);
+ const send=(method:'GET'|'POST'|'PATCH',url:string,payload?:unknown,headers:Record<string,string>={cookie:'hub_session='+sessionToken,'x-csrf-token':csrf})=>app.inject({method,url,headers:{host:new URL(config.origin).host,...headers},...(payload===undefined?{}:{payload:payload as object})});
+ const ok=async(method:'GET'|'POST'|'PATCH',url:string,payload?:unknown)=>{const res=await send(method,url,payload);assert.ok(res.statusCode<300,res.body);return res.json();};
+ const url=`http://127.0.0.1:${(upstream.address() as any).port}/mcp`;
+ const {upstream:server}=await ok('POST','/api/v1/upstreams',{name:'demo',url,allowed_private_ips:['127.0.0.1']});
+ await ok('POST',`/api/v1/upstreams/${server.id}/auto-approve-tools`,{trust_server:true});
+ const tools=(await ok('GET','/api/v1/tools')).tools as any[],[remove,other,update]=['thing-delete','other-delete','thing-update'].map(name=>tools.find(tool=>tool.name===name));
+ const profile=(hub.db.prepare('SELECT id FROM profile WHERE is_default=1').get() as any).id;
+ for(const tool of [remove,other,update])hub.db.prepare('INSERT INTO profile_grant VALUES(?,?,NULL,?)').run(profile,tool.id,tool.risk);
+ const chat=(on:boolean)=>ok('PATCH',`/api/v1/upstreams/${server.id}`,{chat_confirm:on});
+ const isOn=async()=>(await ok('GET','/api/v1/upstreams')).upstreams.find((u:any)=>u.id===server.id).chat_confirm as boolean;
+ const agent=async(name:string)=>{
+  const {client,token}=await ok('POST','/api/v1/clients',{name,kind:'claude',profile_id:profile});
+  // One raw request of protocol 2026-07-28, so that a test controls every field a client could forge.
+  const call=async(args:Record<string,unknown>,extra:{tool?:any;state?:string;answer?:unknown;capabilities?:unknown}={})=>{
+   const name=(extra.tool??remove).gateway_name,version='2026-07-28';
+   const res=await fetch(config.origin+'/mcp',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json',accept:'application/json, text/event-stream','mcp-protocol-version':version,'mcp-method':'tools/call','mcp-name':name},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args,_meta:{'io.modelcontextprotocol/protocolVersion':version,'io.modelcontextprotocol/clientInfo':{name:'t',version:'1'},'io.modelcontextprotocol/clientCapabilities':extra.capabilities??{elicitation:{form:{}}}},...(extra.state===undefined?{}:{requestState:extra.state}),...(extra.answer===undefined?{}:{inputResponses:{confirm:extra.answer}})}})});
+   const text=await res.text(),body=JSON.parse(text.startsWith('{')?text:text.split('\n').find(line=>line.startsWith('data:'))!.slice(5));
+   if(body.error)return {code:String(body.error.data?.code??body.error.message)};
+   return body.result.resultType==='input_required'?{code:'ask',state:body.result.requestState as string,message:body.result.inputRequests.confirm.params.message as string}:{code:'success'};
+  };
+  return {id:client.id as string,token:token as string,call};
+ };
+ const waiting=async()=>(await ok('GET','/api/v1/approvals/pending')).requests as any[];
+ const restart=async()=>{await app.close();hub.close();hub=new Hub(join(dir,'hub.sqlite'),key,config);app=await createApp(hub);await app.listen({host:'127.0.0.1',port});};
+ const audits=(action:string)=>(hub.db.prepare('SELECT detail FROM audit_event WHERE action=? ORDER BY ts').all(action) as {detail:string}[]).map(row=>JSON.parse(row.detail).code as string);
+ return {get hub(){return hub;},config,sdks,server,url,remove,other,update,chat,isOn,agent,send,ok,waiting,restart,audits,calls:()=>calls};
+}
+const accept={action:'accept',content:{}},decline={action:'decline'},cancel={action:'cancel'};
+const args={id:'x'};
+
+test('off by default: delete calls behave as before, whatever the client sends',async t=>{
+ const f=await fixture(t),a=await f.agent('one');
+ assert.equal(await f.isOn(),false);
+ assert.equal((await a.call(args)).code,'approval_required');
+ assert.equal((await a.call(args,{state:'x.y',answer:accept})).code,'approval_required');
+ const [request]=await f.waiting();await f.ok('POST',`/api/v1/approvals/pending/${request.id}/approve`,{});
+ assert.equal((await a.call(args)).code,'success');assert.equal(f.calls(),1);
+ assert.deepEqual(f.audits('approval.use'),['approved_in_dashboard']);assert.deepEqual(f.audits('approval.ask'),[]);
+});
+
+test('an accept runs the exact call once; wrong, forged or repeated answers never run',async t=>{
+ const f=await fixture(t),a=await f.agent('one'),b=await f.agent('two');await f.chat(true);
+ const asked=await a.call(args);assert.equal(asked.code,'ask');assert.equal(asked.message,'Delete: "thing-delete" on "demo"\n{"id":"x"}');
+ assert.equal((await f.waiting()).length,1,'it also waits on the Approvals page');
+ // A repeat without an answer asks again and runs nothing.
+ const again=await a.call(args);assert.equal(again.code,'ask');
+ assert.equal((await a.call(args,{state:asked.state,answer:accept})).code,'approval_required','a newer question replaced the older one');
+ assert.equal((await a.call(args,{answer:accept})).code,'approval_required','no requestState');
+ assert.equal((await a.call(args,{state:'forged.state',answer:accept})).code,'approval_required');
+ const [nonce,mac]=again.state!.split('.');
+ assert.equal((await a.call(args,{state:`${nonce}.${mac!.startsWith('A')?'B':'A'}${mac!.slice(1)}`,answer:accept})).code,'approval_required','changed signature');
+ assert.equal((await b.call(args,{state:again.state,answer:accept})).code,'approval_required','another client');
+ for(const [given,extra] of [[{id:'y'},{}],[args,{tool:f.other}]] as const){
+  const q=await a.call(args);assert.equal((await a.call(given,{...extra,state:q.state,answer:accept})).code,'approval_required');
+  assert.equal((await a.call(args,{state:q.state,answer:accept})).code,'approval_required','a wrong use spends the question');
+ }
+ assert.equal(f.calls(),0);
+ const q=await a.call(args);
+ const results=await Promise.all(Array.from({length:6},()=>a.call(args,{state:q.state,answer:accept})));
+ assert.equal(results.filter(r=>r.code==='success').length,1,JSON.stringify(results));assert.equal(f.calls(),1);
+ assert.equal((await a.call(args,{state:q.state,answer:accept})).code,'approval_required','second use');assert.equal(f.calls(),1);
+ assert.deepEqual(f.audits('approval.use'),['approved_in_chat']);
+});
+
+test('decline counts as reject; cancel leaves the call on the Approvals page and does not ask again',async t=>{
+ const f=await fixture(t),a=await f.agent('one');await f.chat(true);
+ const q=await a.call(args);assert.equal((await a.call(args,{state:q.state,answer:decline})).code,'approval_rejected');
+ assert.equal((await a.call(args)).code,'approval_rejected');assert.equal((await f.waiting()).length,0);
+ assert.deepEqual(f.audits('approval.reject'),['declined_in_chat']);
+ const next={id:'y'},c=await a.call(next);assert.equal((await a.call(next,{state:c.state,answer:cancel})).code,'approval_required');
+ assert.equal((await a.call(next)).code,'approval_required','not asked again');
+ const [request,...rest]=await f.waiting();assert.equal(rest.length,0);assert.equal(f.calls(),0);
+ await f.ok('POST',`/api/v1/approvals/pending/${request.id}/approve`,{});
+ assert.equal((await a.call(next)).code,'success');assert.equal(f.calls(),1);
+});
+
+test('a dashboard decision while the dialog is open: one run at most, and a reject wins',async t=>{
+ const f=await fixture(t),a=await f.agent('one');await f.chat(true);
+ const q=await a.call(args),[request]=await f.waiting();await f.ok('POST',`/api/v1/approvals/pending/${request.id}/approve`,{});
+ assert.equal((await a.call(args,{state:q.state,answer:accept})).code,'success');assert.equal(f.calls(),1);
+ assert.equal((await a.call(args)).code,'ask','the dashboard approval was used up with it');assert.equal(f.calls(),1);
+ const next={id:'y'},r=await a.call(next),waiting=(await f.waiting()).find(w=>w.arguments.includes('"y"'));
+ await f.ok('POST',`/api/v1/approvals/pending/${waiting.id}/reject`,{});
+ assert.equal((await a.call(next,{state:r.state,answer:accept})).code,'approval_rejected');assert.equal(f.calls(),1);
+});
+
+test('expiry, restart, emergency stop and a changed tool end a question',async t=>{
+ const f=await fixture(t),a=await f.agent('one');await f.chat(true);
+ const answer=(q:{state?:string})=>a.call(args,{state:q.state,answer:accept});
+ let q=await a.call(args);await f.restart();assert.equal((await answer(q)).code,'approval_required');
+ assert.equal(await f.isOn(),true,'the switch survives a restart, the question does not');
+ q=await a.call(args);await f.ok('POST','/api/v1/emergency-stop',{enabled:true});await f.ok('POST','/api/v1/emergency-stop',{enabled:false});
+ assert.equal((await answer(q)).code,'approval_required');
+ q=await a.call(args);await f.ok('POST',`/api/v1/tools/${f.remove.id}/approve`,{risk:'delete',enabled:false});
+ assert.equal((await answer(q)).code,'tool_unavailable');await f.ok('POST',`/api/v1/tools/${f.remove.id}/approve`,{risk:'delete',enabled:true});
+ q=await a.call(args);const now=Date.now.bind(Date);t.mock.method(Date,'now',()=>now()+questionLifetime+1000);
+ assert.equal((await answer(q)).code,'approval_required');assert.equal(f.calls(),0);
+});
+
+test('clients without form elicitation, writes, management clients and unreadable calls use the Approvals page',async t=>{
+ const f=await fixture(t),a=await f.agent('one');await f.chat(true);
+ assert.equal((await a.call(args,{capabilities:{}})).code,'approval_required');
+ assert.equal((await a.call(args,{capabilities:{elicitation:{url:{}}}})).code,'approval_required');
+ assert.equal((await a.call(args,{tool:f.update})).code,'approval_required','only delete tools');
+ assert.equal((await a.call({id:'x',password:'hunter2hunter2'})).code,'approval_required','hidden value');
+ assert.equal((await a.call({id:'x'.repeat(120)})).code,'approval_required','too long for a dialog');
+ assert.equal((await f.waiting()).length,4);
+ const managed=await f.agent('manager');f.hub.db.prepare('UPDATE client SET management_scopes=? WHERE id=?').run('["read"]',managed.id);
+ assert.equal((await managed.call(args)).code,'approval_required');
+ // A client of an older protocol cannot be asked by a stateless gateway.
+ const old=new Client({name:'old',version:'1'},{capabilities:{elicitation:{}}});f.sdks.push(old);
+ await old.connect(new StreamableHTTPClientTransport(new URL(f.config.origin+'/mcp'),{requestInit:{headers:{authorization:'Bearer '+a.token}}}));
+ await assert.rejects(old.callTool({name:f.remove.gateway_name,arguments:{id:'old'}}),/approve this exact call/);
+ assert.equal(f.calls(),0);assert.deepEqual(f.audits('approval.ask'),[]);
+});
+
+test('the SDK client completes the round trip',async t=>{
+ const f=await fixture(t),a=await f.agent('one');await f.chat(true);
+ const sdk=new Client({name:'new',version:'1'},{capabilities:{elicitation:{form:{}}},versionNegotiation:{mode:'auto'}});f.sdks.push(sdk);
+ sdk.setRequestHandler('elicitation/create',()=>({action:'accept' as const,content:{}}));
+ await sdk.connect(new StreamableHTTPClientTransport(new URL(f.config.origin+'/mcp'),{requestInit:{headers:{authorization:'Bearer '+a.token}}}));
+ await sdk.callTool({name:f.remove.gateway_name,arguments:args});assert.equal(f.calls(),1);
+});
+
+test('only the owner sets the switch, and a rebind, a new secret or a sign-in turns it off',async t=>{
+ const f=await fixture(t),path=`/api/v1/upstreams/${f.server.id}`;
+ assert.equal((await f.send('PATCH',path,{chat_confirm:true},{cookie:'hub_session='+sessionToken})).statusCode,403,'no CSRF token');
+ assert.equal((await f.send('PATCH',path,{chat_confirm:'yes'})).statusCode,400);
+ const {client,token}=await f.ok('POST','/api/v1/clients',{name:'manager',kind:'claude',profile_id:(f.hub.db.prepare('SELECT id FROM profile WHERE is_default=1').get() as any).id});
+ f.hub.db.prepare('UPDATE client SET management_scopes=? WHERE id=?').run('["read","write","delete"]',client.id);
+ const manager=new Client({name:'m',version:'1'},{versionNegotiation:{mode:'auto'}});f.sdks.push(manager);
+ await manager.connect(new StreamableHTTPClientTransport(new URL(f.config.origin+'/mcp'),{requestInit:{headers:{authorization:'Bearer '+token}}}));
+ const refused=await manager.callTool({name:'server_update',arguments:{id:f.server.id,chat_confirm:true}}).then(r=>!!r.isError,()=>true);
+ assert.equal(refused,true);assert.equal(await f.isOn(),false);
+ await f.chat(true);assert.equal(await f.isOn(),true);
+ await f.ok('PATCH',path,{name:'renamed'});assert.equal(await f.isOn(),true);
+ await f.ok('PATCH',path,{url:f.url+'2',chat_confirm:true});assert.equal(await f.isOn(),false,'a new URL');
+ await f.chat(true);await f.ok('PATCH',path,{allowed_private_ips:['127.0.0.1','10.0.0.5']});assert.equal(await f.isOn(),false,'private addresses');
+ const connection=randomUUID();f.hub.db.prepare("INSERT INTO connection(id,provider,alias,status,created_at) VALUES(?,'api_key','acct','connected',0)").run(connection);
+ await f.chat(true);await f.ok('PATCH',path,{connection_id:connection});assert.equal(await f.isOn(),false,'another account');
+ // Replacing a secret and signing in again both go through this.
+ await f.chat(true);forgetConnectionApprovals(f.hub,connection);assert.equal(await f.isOn(),false);
+ assert.deepEqual(f.audits('upstream.chat_confirm').filter(v=>v==='on').length,4);
+});
+
+test('open questions are single use, signed and capped',t=>{
+ const store=new ChatQuestions(),q=(clientId:string,key:string):Question=>({key,clientId,toolId:'t',argumentsHash:'h',stamp:'s',expiresAt:Date.now()+1000});
+ const state=store.issue(q('a','1'))!;assert.equal(new ChatQuestions().take(state),undefined);
+ assert.equal(store.take(state)?.key,'1');assert.equal(store.take(state),undefined);
+ for(let i=0;i<questionsPerClient;i++)assert.ok(store.issue(q('a','a'+i)));
+ assert.equal(store.issue(q('a','more')),undefined);assert.ok(store.issue(q('a','a0')),'the same call replaces its question');
+ for(let c=1;c<questionsTotal/questionsPerClient;c++)for(let i=0;i<questionsPerClient;i++)assert.ok(store.issue(q('c'+c,c+'-'+i)));
+ assert.equal(store.issue(q('z','z')),undefined,'total cap');
+ assert.match(questionText('a\u202Eb','t\nx','{}')!,/a\\u\{202E\}b/);
+ const long=questionText('s','t',JSON.stringify({id:'x'.repeat(100)}))!.split('\n');assert.equal(long.length,3);assert.ok(long.every(row=>row.length<=60));
+ for(const id of ['x'.repeat(113),'\u754C'.repeat(60),'a\n'.repeat(60)])assert.equal(questionText('s','t',JSON.stringify({id})),undefined);
+ assert.equal(questionText('s'.repeat(60),'t','{}'),undefined);
+});
+
+test('restore and import come back with the switch off',async t=>{
+ const f=await fixture(t);await f.chat(true);
+ const exported=exportConfig(f.hub);
+ const backup=await createEncryptedBackup(f.hub),target=join(f.config.dataDir,'restored');
+ await restoreBackup(join(f.config.dataDir,'backups',backup.name),f.hub.key,target);
+ const restored=new Database(join(target,'hub.sqlite'),{readonly:true});
+ assert.equal(restored.prepare("SELECT count(*) FROM settings WHERE key LIKE 'chat_confirm:%'").pluck().get(),0);restored.close();
+ assert.equal(await f.isOn(),true,'the running gateway is not touched');
+ const dir=await mkdtemp(join(tmpdir(),'wheremymcp-import-')),other=new Hub(join(dir,'hub.sqlite'),randomBytes(32),loadConfig({HUB_DATA_DIR:dir}));
+ t.after(async()=>{other.close();await rm(dir,{recursive:true,force:true});});
+ other.setSetting('chat_confirm:'+f.server.id,'true');importConfig(other,exported);
+ assert.equal(other.setting('chat_confirm:'+f.server.id),undefined);
+});

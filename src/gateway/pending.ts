@@ -1,7 +1,8 @@
 import type {Hub} from '../core.js';
+import {setChatConfirm} from './chat-confirm.js';
 
 // Blocked calls that wait for the owner. Memory only: a restart forgets them and the next call asks again.
-export type PendingRequest={id:string;key:string;clientId:string;toolId:string;argumentsHash:string;stamp:string;view:string;redacted:boolean;rejected:boolean;createdAt:number;expiresAt:number};
+export type PendingRequest={id:string;key:string;clientId:string;toolId:string;argumentsHash:string;stamp:string;view:string;redacted:boolean;rejected:boolean;createdAt:number;expiresAt:number;chatClosed?:boolean};
 export const pendingLifetime=10*60_000;
 // Rejected requests stay in their slot until they expire, so an agent that varies the arguments cannot keep refilling the page.
 export const pendingPerClient=10,pendingTotal=50;
@@ -31,6 +32,7 @@ export function forgetConnectionApprovals(hub:Hub,connectionId:string):void{
  const ids=hub.db.prepare('SELECT t.id FROM tool t JOIN upstream u ON u.id=t.upstream_id WHERE u.connection_id=?').pluck().all(connectionId) as string[];
  const remove=hub.db.prepare('DELETE FROM approval WHERE tool_id=? AND used_at IS NULL');for(const id of ids)remove.run(id);
  pendingApprovals(hub).dropTools(new Set(ids));
+ for(const id of hub.db.prepare('SELECT id FROM upstream WHERE connection_id=?').pluck().all(connectionId) as string[])setChatConfirm(hub,id,false);
 }
 
 // The owner must see what they approve, so only a single token that reads as a credential is ever hidden: no spaces, no

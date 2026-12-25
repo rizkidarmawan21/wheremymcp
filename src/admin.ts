@@ -5,6 +5,7 @@ import { Hub, hashToken, httpError, SCHEMA_VERSION, type OwnerGuard } from './co
 import {managementScopes,verifyOwnerStepUp,isDelegated,assertDelegation} from './management.js';
 import {clientKinds,clientConfig} from './clients.js';
 import {pendingApprovals} from './gateway/pending.js';
+import {chatQuestions} from './gateway/chat-confirm.js';
 
 const idSchema=z.string().uuid();
 const profileInput=z.object({name:z.string().trim().min(1).max(100),slug:z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).optional()}).strict();
@@ -86,7 +87,7 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
     const kind=z.enum(clientKinds).parse((request.query as any).kind||client.kind);const url=`${hub.config.origin}/mcp`;
     return clientConfig(kind,url);
   });
-  app.post('/api/v1/emergency-stop',route,async(request)=>{const body=z.object({enabled:z.boolean()}).strict().parse(request.body);hub.setSetting('emergency_stop',String(body.enabled));if(body.enabled){hub.db.prepare('DELETE FROM approval').run();pendingApprovals(hub).clearWaiting();}hub.audit({principal:'owner',action:'emergency_stop.update',detail:body.enabled?'enabled':'disabled'});return {enabled:body.enabled};});
+  app.post('/api/v1/emergency-stop',route,async(request)=>{const body=z.object({enabled:z.boolean()}).strict().parse(request.body);hub.setSetting('emergency_stop',String(body.enabled));if(body.enabled){hub.db.prepare('DELETE FROM approval').run();pendingApprovals(hub).clearWaiting();chatQuestions(hub).clear();}hub.audit({principal:'owner',action:'emergency_stop.update',detail:body.enabled?'enabled':'disabled'});return {enabled:body.enabled};});
   app.get('/api/v1/audit',route,async(request)=>{
     const q=z.object({limit:z.coerce.number().int().min(1).max(500).default(100),cursor:z.string().max(256).optional(),before:z.coerce.number().int().optional(),from:z.coerce.number().int().optional(),to:z.coerce.number().int().optional(),action:z.string().max(160).optional(),outcome:z.string().max(160).optional(),principal:z.string().max(160).optional(),resource:z.string().max(160).optional(),profile_id:z.string().uuid().optional(),account_id:z.string().uuid().optional(),account_alias:z.string().max(80).optional()}).parse(request.query);
     const where:string[]=[],values:(string|number)[]=[];

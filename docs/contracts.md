@@ -65,6 +65,7 @@ Database tables are defined in `src/core.ts`. All opaque IDs are UUID strings un
 - `POST /api/v1/upstreams/:id/refresh`; `POST /api/v1/upstreams/:id/approve`; `POST /api/v1/upstreams/:id/disable`.
 - `GET /api/v1/tools` returns `{tools}` including parsed input_schema/annotations.
 - `POST /api/v1/tools/:id/approve` body `{risk:'read'|'write'|'delete',enabled:true|false}`.
+- `PATCH /api/v1/upstreams/:id` accepts `chat_confirm` (boolean, owner session only; stored in `settings` as `chat_confirm:<id>`, reset by a rebind, import or restore). When on, a delete call returns `input_required` with a signed one-time `requestState`; the repeat runs only with that state and `action: accept`.
 - `POST /api/v1/approvals` body `{client_id,tool_id,arguments,ttl_seconds?}` returns one-use `{approval_id}`. Client supplies it via `_meta.wheremymcp_approval_id` on tool call; fingerprint binds the argument object. Without an ID, the gateway consumes any unused, unexpired approval for that client, tool and argument hash.
 - `GET /api/v1/approvals/pending` returns `{requests}` with `{id,client,server,tool,risk,arguments,redacted,by_hand,created_at,expires_at}`; `arguments` is redacted JSON text. This poll does not extend the owner session.
 - `POST /api/v1/approvals/pending/:id/approve` and `/reject` take no input. Approve writes the approval row from the values the gateway recorded, valid for 5 minutes; it returns 409 when `by_hand` is true. Owner session and CSRF token only; management clients cannot call any approval route.

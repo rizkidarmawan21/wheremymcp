@@ -53,6 +53,21 @@ When an agent makes a call that needs approval, the page lists it within a few s
 - A single token that reads as a credential is shown as `[HIDDEN]` and the card says so. Text with spaces, paths or shell characters is never hidden, so some secrets show on your screen.
 - A delete call with anything hidden has no **Approve** button: check the values and use **Approve a call by hand**.
 
+### Confirm deletes in chat
+
+A switch per server, under **Edit**. It is off by default, and only the signed-in owner can change it. With it on, a delete call asks you in the agent's own dialog (MCP elicitation) and also appears on the Approvals page.
+
+**The gateway trusts the client program to ask.** It cannot check that a person answered. Anyone who holds the client token can answer "accept" without you, including an agent that can run shell commands with that token (raw HTTP), and a Claude Code `Elicitation` hook can do the same. Leave the switch off for a server where that is not acceptable.
+
+- **Accept** runs exactly that call, once. **Decline** counts as **Reject** on the Approvals page.
+- **Cancel**, no answer, or a client that cannot show the dialog: nothing runs and the call waits on the Approvals page. Headless `claude -p` answers Cancel at once.
+- A question is valid for 10 minutes, once, and is kept in memory, so a restart drops it.
+- A call whose arguments would be partly hidden, or do not fit two rows of 60 columns as compact JSON (with a first row for tool and server), is approved on the Approvals page only: Claude Code 2.1.358 shows three rows of a dialog and folds the rest away. In a terminal narrower than about 65 columns a row can still wrap; if the dialog says `more lines`, choose Decline.
+- Clients need protocol 2026-07-28 and form elicitation. Management clients always use the Approvals page.
+- Changing the URL, account, private-network exceptions or command, replacing the account's secret, signing in again, importing or restoring turns the switch off.
+- **Nobody answers:** Claude Code 2.1.358 keeps the dialog open and the call waiting. It was still waiting after 12 minutes, and no time limit of its own was seen. The gateway cannot close it: it holds no open request and cannot send anything to the client. Nothing runs, the call is on the Approvals page, and an answer after 10 minutes is refused. To bound the wait, set `MCP_TOOL_TIMEOUT` (milliseconds) for Claude Code: with `20000` the call failed after 20 seconds. That limit applies to all its MCP tool calls.
+- Tested with Claude Code 2.1.358 in a terminal. The Claude phone app, claude.ai connectors and other clients are not tested.
+
 ## Request and rendering boundaries
 
 - Fetch uses same-origin cookies. Mutations send `x-csrf-token` and a JSON body, including `{}` for payload-free Fastify actions. CSRF stays in memory and is recovered from `GET /auth/session` after reload.

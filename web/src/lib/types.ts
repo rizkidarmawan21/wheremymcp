@@ -11,6 +11,7 @@ export interface Server {
   timeout_ms: number
   created_at: number
   write_policy: "approve" | "allow"
+  chat_confirm: boolean
   /** Set for a server that the gateway starts itself. `env` lists names; values never leave the gateway. */
   launch?: { command: string; args: string[]; env: string[] }
 }

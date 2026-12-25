@@ -2,6 +2,7 @@
 
 ## Unreleased — 0.1.0 candidate
 
+- Confirm deletes in chat: an optional switch per server, off by default. A delete call then asks in the client's own dialog (Claude Code tested). The gateway trusts the client program: anyone with the client token, or an `Elicitation` hook, can confirm without a person. See `docs/dashboard.md`.
 - Client setup shows a command for Claude Code, Codex, Gemini CLI, Hermes, OpenCode and Pi, with steps to set the token without shell history, check the connection and restart; the configuration file is the second view. Cursor and other clients keep the file. The Hermes configuration now reads `MCP_WHEREMYMCP_API_KEY`, the variable its command uses; existing Hermes files keep working.
 - One-click approvals: a call that needs approval appears on the Approvals page by itself, with Approve and Reject, and the agent repeats the same call without an ID. Waiting requests are kept in memory for 10 minutes, at most 10 per client and 50 in total; single credential tokens are hidden on screen, and a delete call with a hidden value must be approved by hand. New error code `approval_rejected`. The form for approving by hand stays and now names missing required arguments.
 - Editing a server's URL, account, private-network exceptions or command, replacing an account's secret, or signing in again removes the unused approvals of its tools.

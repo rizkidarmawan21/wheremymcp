@@ -36,6 +36,14 @@ const writesField: FieldSpec = {
   hint: "Agents can then create and change data on this server directly. Delete tools always need your approval.",
 }
 
+const chatField: FieldSpec = {
+  name: "chat_confirm",
+  label: "Confirm deletes in chat",
+  type: "switch",
+  value: false,
+  hint: "Delete calls ask you in the agent's own dialog. The gateway cannot check that a person answered: any client with the token can confirm without you, by raw HTTP or an Elicitation hook. Cancel, no answer and clients without a dialog wait on the Approvals page.",
+}
+
 async function enableTools(server: Server, allow_writes: boolean) {
   const run = () => v1<{ approved: number }>(`upstreams/${server.id}/auto-approve-tools`, "POST", { trust_server: true, allow_writes })
   try {
@@ -343,8 +351,8 @@ export function ServersPage() {
         <ServerForm
           submit="Save changes"
           server={server}
-          fields={[...fields(server), { ...writesField, value: server.write_policy === "allow" }]}
-          onSubmit={async ({ allow_writes, ...data }) => {
+          fields={[...fields(server), { ...writesField, value: server.write_policy === "allow" }, { ...chatField, value: server.chat_confirm }]}
+          onSubmit={async ({ allow_writes, chat_confirm, ...data }) => {
             // Without a password field the launch did not change, and sending it would ask for one.
             const relaunched = "password" in data
             if (relaunched) data.env = parseEnv(data.env, server.launch?.env)
@@ -353,11 +361,15 @@ export function ServersPage() {
             const moved = relaunched || ("url" in data && (data.url !== server.url || (data.connection_id ?? null) !== server.connection_id))
             const policy = allow_writes ? "allow" : "approve"
             // Trust does not carry over to a new endpoint unless it was chosen in this same edit.
-            const { upstream } = await v1<{ upstream: Server }>(`upstreams/${server.id}`, "PATCH", moved && policy === server.write_policy ? changed : { ...changed, write_policy: policy })
+            const { upstream } = await v1<{ upstream: Server }>(`upstreams/${server.id}`, "PATCH", {
+              ...changed,
+              ...(moved && policy === server.write_policy ? {} : { write_policy: policy }),
+              ...(chat_confirm === server.chat_confirm ? {} : { chat_confirm }),
+            })
             close()
             const paused = moved || ("allowed_private_ips" in data && JSON.stringify(data.allowed_private_ips) !== JSON.stringify(server.allowed_private_ips))
             const reset = allow_writes && upstream.write_policy === "approve"
-            toast.success(paused ? `Server saved. It is paused until you use "Enable tools".${reset ? " Write tools need approval again." : ""}` : "Server saved.")
+            toast.success(paused ? `Server saved. It is paused until you use "Enable tools".${reset ? " Write tools need approval again." : ""}${chat_confirm && !upstream.chat_confirm ? " Confirm deletes in chat is off again." : ""}` : "Server saved.")
             await query.reload()
           }}
         />

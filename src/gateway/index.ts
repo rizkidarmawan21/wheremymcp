@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,preHandlerHookHandler} from 'fastify';
-import {Server,createMcpHandler,ProtocolError,type Tool,type CallToolResult} from '@modelcontextprotocol/server';
+import {Server,createMcpHandler,ProtocolError,inputRequired,type Tool,type CallToolResult,type InputRequiredResult} from '@modelcontextprotocol/server';
 import {Client,StreamableHTTPClientTransport,ProtocolError as UpstreamProtocolError,SdkError,SdkErrorCode} from '@modelcontextprotocol/client';
 import {Ajv,type ValidateFunction} from 'ajv';
 import {Ajv2020} from 'ajv/dist/2020.js';
@@ -13,6 +13,7 @@ import {isStdio,launchSchema,launchSecrets,metadataSecrets,ProcessPool,redactSec
 import {gatewayToolName} from '../names.js';
 import {pendingApprovals,pendingLifetime,pendingMaxBytes,redactArguments,type PendingRequest} from './pending.js';
 import {safeReason,type Log} from '../log.js';
+import {chatConfirmOn,setChatConfirm,chatQuestions,questionText,questionLifetime} from './chat-confirm.js';
 export {safeFetch,validateTarget} from './network.js';
 
 type Upstream={id:string;name:string;url:string;connection_id:string|null;status:string;allowed_private_ips:string;timeout_ms:number;created_at:number;write_policy:'approve'|'allow';launch?:string|null};
@@ -20,6 +21,8 @@ type ToolRow={id:string;upstream_id:string;name:string;gateway_name:string;descr
 type NativeHub=Hub & {nativeTools?:(connectionId:string)=>Promise<Tool[]>;nativeCall?:(connectionId:string,name:string,args:Record<string,unknown>,signal?:AbortSignal)=>Promise<CallToolResult>};
 function cancellable<T>(promise:Promise<T>,signal:AbortSignal):Promise<T>{signal.throwIfAborted();return new Promise((resolve,reject)=>{const abort=()=>reject(new Error('upstream_cancelled'));signal.addEventListener('abort',abort,{once:true});promise.then(resolve,reject).finally(()=>signal.removeEventListener('abort',abort));});}
 type ClientRow={id:string;profile_id:string;status:string;expires_at:number|null};
+// What a call carries about the client's own dialog: whether it can show one, and the answer on a repeat.
+type ChatReply={capable:boolean;state?:unknown;answer?:unknown};
 let ajv:Ajv,ajv2020:Ajv2020;
 function newValidators(){
  ajv=new Ajv({allErrors:false,strict:false,validateFormats:false,ownProperties:true,addUsedSchema:false});
@@ -105,7 +108,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
  app.addHook('onClose',()=>pool.shutdown());
  // Never returns values of environment variables; a management client sees no arguments either, since they can hold secrets.
  const publicUpstream=(u:Upstream,req:FastifyRequest)=>{
-  const {launch:sealed,...row}=u,allowed_private_ips=JSON.parse(u.allowed_private_ips) as string[];if(!sealed)return {...row,allowed_private_ips};
+  const {launch:sealed,...stored}=u,row={...stored,chat_confirm:chatConfirmOn(hub,u.id)},allowed_private_ips=JSON.parse(u.allowed_private_ips) as string[];if(!sealed)return {...row,allowed_private_ips};
   const launch=launchOf(u);return {...row,allowed_private_ips,launch:isDelegated(req)?{command:launch.command}:{command:launch.command,args:launch.args,env:Object.keys(launch.env)}};
  };
  const sameBinding=(a:Upstream,b:Upstream)=>a.url===b.url&&a.connection_id===b.connection_id&&a.allowed_private_ips===b.allowed_private_ips&&(a.launch??null)===(b.launch??null);
@@ -307,6 +310,8 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   if(urlChanged||allowedChanged)try{await validateTarget(url,allowed as string[]);}catch{fail('invalid_or_blocked_target');}
   if(b.write_policy!==undefined&&b.write_policy!=='approve'&&b.write_policy!=='allow')fail('invalid_write_policy');
   if(b.write_policy==='allow'&&isDelegated(req))fail('owner_required_for_write_policy',403);
+  if(b.chat_confirm!==undefined&&isDelegated(req))fail('owner_required_for_chat_confirm',403);
+  if(b.chat_confirm!==undefined&&typeof b.chat_confirm!=='boolean')fail('invalid_chat_confirm');
   const launchChanged=b.command!==undefined||b.args!==undefined||b.env!==undefined;if(launchChanged&&!isStdio(u.url))fail('http_server_has_no_command');
   const launch=launchChanged?hub.seal(JSON.stringify(await ownerLaunch(req,b,launchOf(u))),'launch:'+u.id):u.launch;
   const rebound=urlChanged||connectionChanged||launchChanged;
@@ -319,6 +324,9 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   if(launchChanged){hub.db.prepare('UPDATE upstream SET launch=? WHERE id=?').run(launch,u.id);audit('upstream.command',u.id);}
   if(urlChanged||allowedChanged||launchChanged)hub.setSetting('import_requires_refresh:'+u.id,'true');
   if(rebound)breakers.delete(u.id);
+  // A new endpoint, account or command starts with the switch off, whatever the same request asks for.
+  const chatWas=chatConfirmOn(hub,u.id),chat=rebound||allowedChanged?false:(b.chat_confirm as boolean|undefined)??chatWas;
+  if(chat!==chatWas){setChatConfirm(hub,u.id,chat);audit('upstream.chat_confirm',u.id,'success',chat?'on':'off');}
   // An approval was given for the old endpoint, account or command.
   if(rebound||allowedChanged)hub.db.prepare('DELETE FROM approval WHERE tool_id IN (SELECT id FROM tool WHERE upstream_id=?)').run(u.id);
   audit('upstream.update',u.id);if(policy!==u.write_policy)audit('upstream.write_policy',u.id,'success',policy);if(allowedChanged&&(allowed as string[]).length)audit('upstream.private_exception',u.id,'success','exact_ip_allowlist');
@@ -326,6 +334,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
  });
  app.delete('/api/v1/upstreams/:id',{preHandler:requireOwner},async req=>{
   const u=getUpstream(identifier(req));
+  setChatConfirm(hub,u.id,false);
   hub.db.prepare('DELETE FROM upstream WHERE id=?').run(u.id);
   hub.db.prepare('DELETE FROM settings WHERE key IN (?,?)').run(`import_requires_refresh:${u.id}`,`import_pending:${u.id}`);
   breakers.delete(u.id);audit('upstream.delete',u.id);return {deleted:true};
@@ -349,7 +358,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   hub.db.prepare('UPDATE tool SET risk=?,enabled=?,approved_fingerprint=fingerprint,previous_metadata=NULL WHERE id=?').run(b.risk,b.enabled?1:0,tool.id);hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);audit('tool.approve',tool.id);return {tool:parseTool(getTool(tool.id))};});
  app.post('/api/v1/approvals',{preHandler:requireOwner},async req=>{ownerOnly(req);const b=body(req);if(typeof b.client_id!=='string'||typeof b.tool_id!=='string'||!b.arguments||typeof b.arguments!=='object'||Array.isArray(b.arguments))fail('invalid_approval');const tool=getTool(b.tool_id);const c=hub.db.prepare('SELECT * FROM client WHERE id=?').get(b.client_id) as ClientRow|undefined;if(!c)fail('invalid_client');const u=authorization(c,tool);if(!needsApproval(tool.risk,u))fail('approval_not_required');const schema=JSON.parse(tool.input_schema),validate=compileSchema(schema);if(!validate(b.arguments)){const given=b.arguments as Record<string,unknown>,missing=(Array.isArray(schema.required)?schema.required as string[]:[]).filter(name=>!Object.hasOwn(given,name));fail(missing.length?`Missing required arguments: ${missing.join(', ')}`.slice(0,500):`The arguments do not match the tool schema: ${(validate.errors??[]).slice(0,3).map(error=>`${error.instancePath||'/'} ${error.message}`).join('; ')}`.slice(0,500));}const ttl=Number(b.ttl_seconds??120);if(!Number.isInteger(ttl)||ttl<1||ttl>300)fail('invalid_approval_ttl');const id=randomUUID();hub.db.prepare('INSERT INTO approval VALUES(?,?,?,?,?,NULL)').run(id,c.id,tool.id,argumentHash(b.arguments),Date.now()+ttl*1000);pending.remove(requestKey(c.id,tool.id,argumentHash(b.arguments)));audit('approval.create',id);return {approval_id:id};});
 
- const pending=pendingApprovals(hub);
+ const pending=pendingApprovals(hub),questions=chatQuestions(hub);
  const requestKey=(clientId:string,toolId:string,hash:string)=>[clientId,toolId,hash].join('\n');
  // What the owner is asked about. A request whose client, tool or server changed since is dropped, not approved.
  const stampOf=(client:ClientRow&{token_hash?:string},tool:ToolRow,u:Upstream)=>canonical([client.token_hash??null,client.profile_id,tool.fingerprint,tool.risk,u.url,u.connection_id,u.allowed_private_ips,u.launch??null]);
@@ -367,7 +376,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   const changes=typeof approval==='string'
    ?hub.db.prepare('UPDATE approval SET used_at=? WHERE id=? AND client_id=? AND tool_id=? AND arguments_hash=? AND expires_at>? AND used_at IS NULL').run(now,approval,clientId,toolId,hash,now).changes
    :hub.db.prepare('UPDATE approval SET used_at=? WHERE used_at IS NULL AND id=(SELECT id FROM approval WHERE client_id=? AND tool_id=? AND arguments_hash=? AND expires_at>? AND used_at IS NULL LIMIT 1)').run(now,clientId,toolId,hash,now).changes;
-  if(changes===1)pending.remove(requestKey(clientId,toolId,hash));
+  if(changes===1){pending.remove(requestKey(clientId,toolId,hash));questions.drop(requestKey(clientId,toolId,hash));}
   return changes===1;
  }
  // A delete is not approved from a view with something hidden in it.
@@ -386,6 +395,36 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   const added=pending.add({id:randomUUID(),key,clientId:client.id,toolId:tool.id,argumentsHash:hash,stamp:stampOf(fresh,tool,u),view:redactSecrets(JSON.stringify(view.value,null,2),[incoming]),redacted:view.redacted,rejected:false,createdAt:now,expiresAt:now+pendingLifetime});
   if(!added)return new CallError('approval_required','The owner must approve this call, but too many calls are already waiting. Ask the owner to decide on them under Approvals in the dashboard, then repeat the same call later.');
   audit('approval.request',tool.id,'success',undefined,client.id);return needsForm(tool.risk,view.redacted)?new CallError('approval_required',byHand):new CallError('approval_required');
+ }
+ const freshClient=(id:string)=>hub.db.prepare('SELECT * FROM client WHERE id=?').get(id) as ClientRow&{token_hash?:string;management_scopes?:string};
+ // Management clients keep the dashboard approval.
+ const chatAllowed=(req:FastifyRequest,client:ClientRow,tool:ToolRow,u:Upstream)=>tool.risk==='delete'&&chatConfirmOn(hub,u.id)&&!isDelegated(req)&&!JSON.parse(freshClient(client.id).management_scopes??'[]').length;
+ // A question for the client's dialog, about a call that already waits on the Approvals page.
+ function ask(client:ClientRow,tool:ToolRow,u:Upstream,key:string):InputRequiredResult|undefined{
+  const entry=pending.find(key);if(!entry||entry.rejected||entry.redacted||entry.chatClosed)return undefined;
+  const message=questionText(u.name,tool.name,entry.view);if(!message)return undefined;
+  const requestState=questions.issue({key,clientId:client.id,toolId:tool.id,argumentsHash:entry.argumentsHash,stamp:stampOf(freshClient(client.id),tool,u),expiresAt:Date.now()+questionLifetime});
+  if(!requestState)return undefined;
+  audit('approval.ask',tool.id,'success',undefined,client.id);
+  return inputRequired({inputRequests:{confirm:inputRequired.elicit({message,requestedSchema:{type:'object',properties:{}}})},requestState});
+ }
+ // Reads the answer to a question of this gateway. Returns the stamp it was asked under when the answer is accept.
+ function answered(client:ClientRow,tool:ToolRow,u:Upstream,args:Record<string,unknown>,incoming:string,reply:ChatReply):string|undefined{
+  const hash=argumentHash(args),key=requestKey(client.id,tool.id,hash),question=questions.take(reply.state);
+  if(!question||question.key!==key||question.stamp!==stampOf(freshClient(client.id),tool,u))return undefined;
+  const action=(reply.answer as {action?:unknown}|undefined)?.action;
+  if(action==='accept')return pending.find(key)?.rejected?undefined:question.stamp;
+  if(action==='decline'){
+   // The same as Reject on the Approvals page, and it also withdraws an approval given there meanwhile.
+   hub.db.prepare('DELETE FROM approval WHERE client_id=? AND tool_id=? AND arguments_hash=? AND used_at IS NULL').run(client.id,tool.id,hash);
+   if(!pending.find(key))blocked(client,tool,u,args,incoming);
+   const entry=pending.find(key);if(entry){entry.rejected=true;entry.expiresAt=Date.now()+pendingLifetime;}
+   audit('approval.reject',tool.id,'success','declined_in_chat',client.id);throw new CallError('approval_rejected');
+  }
+  // Cancel: the call waits on the Approvals page, and the same call is not asked about again while it waits.
+  if(!pending.find(key))blocked(client,tool,u,args,incoming);
+  const entry=pending.find(key);if(entry)entry.chatClosed=true;
+  return undefined;
  }
  // Deciding is for the signed-in owner only, never for a management client.
  const ownerOnly=(req:FastifyRequest)=>{if(isDelegated(req))fail('owner_session_required',403);};
@@ -406,7 +445,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   const entry=waitingRequest(req);entry.rejected=true;entry.expiresAt=Date.now()+pendingLifetime;audit('approval.reject',entry.toolId);return {rejected:true};
  });
 
- async function invoke(req:FastifyRequest,name:string,args:Record<string,unknown>,approval:unknown,cancel:AbortSignal):Promise<CallToolResult>{
+ async function invoke(req:FastifyRequest,name:string,args:Record<string,unknown>,approval:unknown,cancel:AbortSignal,chat:ChatReply):Promise<CallToolResult|InputRequiredResult>{
   const start=Date.now();let principal='client',resource='unknown';let release:(()=>void)|undefined,timer:NodeJS.Timeout|undefined;
   let u:Upstream|undefined,tool:ToolRow|undefined,denied:unknown,contacted=false,dispatched=false;const secrets:string[]=[];
   const deadline=new AbortController(),revoked=new AbortController();
@@ -416,7 +455,15 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
    bounded(args);const server=authorization(c,row);const schema=JSON.parse(row.input_schema),validate=compileSchema(schema);
    if(!validate(args)){const detail=(validate.errors??[]).slice(0,3).map(error=>`${error.instancePath||'/'} ${error.message}`).join('; ').slice(0,300);throw new CallError('invalid_arguments',`${callMessages.invalid_arguments} ${detail}`.trim());}
    const incomingToken=req.headers.authorization?.replace(/^Bearer /i,'')??'',hash=argumentHash(args);
-   if(needsApproval(row.risk,server)&&typeof approval!=='string'&&!approvedExists(c.id,row.id,hash))throw blocked(c,row,server,args,incomingToken);
+   const key=requestKey(c.id,row.id,hash),inChat=typeof approval!=='string'&&chatAllowed(req,c,row,server),replied=chat.state!==undefined||chat.answer!==undefined;
+   // Set only by an accept that matches a question of this gateway for exactly this call.
+   const chatStamp=inChat&&replied?answered(c,row,server,args,incomingToken,chat):undefined;
+   if(needsApproval(row.risk,server)&&typeof approval!=='string'&&!chatStamp&&!approvedExists(c.id,row.id,hash)){
+    const refusal=blocked(c,row,server,args,incomingToken);
+    const question=inChat&&!replied&&chat.capable?ask(c,row,server,key):undefined;
+    if(question)return question;
+    throw refusal;
+   }
    release=beginCall(server);u=server;
    timer=setInterval(()=>{try{authorization(c,row);}catch(error){denied=error;revoked.abort();}},50);timer.unref();
    // Starting a process has its own time limit, so that a cold start does not use up the time of the call.
@@ -426,8 +473,13 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
    const execute=async(call:()=>Promise<CallToolResult>,known:string[]):Promise<CallToolResult>=>{
     secrets.push(...known);const fresh=authorization(hub.requireClient(req),row);signal.throwIfAborted();
     if(needsApproval(row.risk,fresh)){
-     if(!consumeApproval(c.id,row.id,hash,approval))throw blocked(c,row,fresh,args,incomingToken);
-     audit('approval.use',row.id,'success',undefined,c.id);
+     if(chatStamp&&chatAllowed(req,c,row,fresh)&&chatStamp===stampOf(freshClient(c.id),row,fresh)&&!pending.find(key)?.rejected){
+      // An approval given on the page for the same call is used up too, so it cannot run it a second time.
+      consumeApproval(c.id,row.id,hash,undefined);pending.remove(key);audit('approval.use',row.id,'success','approved_in_chat',c.id);
+     }else{
+      if(!consumeApproval(c.id,row.id,hash,approval))throw blocked(c,row,fresh,args,incomingToken);
+      audit('approval.use',row.id,'success','approved_in_dashboard',c.id);
+     }
     }
     dispatched=true;const output=await cancellable(call(),signal);
     authorization(hub.requireClient(req),row);signal.throwIfAborted();bounded(output,1_048_576);
@@ -491,7 +543,13 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
     const tools=[...(JSON.parse(client.management_scopes??'[]').length?listManagementTools(hub,req,'client'):[]),...providerTools.map(toolDefinition)];
     const cursor=request.params?.cursor;const offset=cursor?Number(cursor):0;if(!Number.isSafeInteger(offset)||offset<0||offset>tools.length)throw new ProtocolError(-32602,'Invalid cursor');const page=tools.slice(offset,offset+64);return {tools:page,...(offset+64<tools.length?{nextCursor:String(offset+64)}:{})};
    });
-   server.setRequestHandler('tools/call',(request,ctx)=>isManagementTool(hub,request.params.name)?callManagementTool(app,hub,req,request.params.name,request.params.arguments,'client'):invoke(req,request.params.name,request.params.arguments??{},ctx.mcpReq._meta?.wheremymcp_approval_id??ctx.mcpReq._meta?.unifymcp_approval_id,AbortSignal.any([ctx.mcpReq.signal,disconnect.signal])));
+   server.setRequestHandler('tools/call',(request,ctx)=>{
+    if(isManagementTool(hub,request.params.name))return callManagementTool(app,hub,req,request.params.name,request.params.arguments,'client');
+    // Only a request of protocol 2026-07-28 names its capabilities; older clients cannot be asked by a stateless gateway.
+    const elicitation=(ctx.mcpReq.envelope as Record<string,{elicitation?:{form?:unknown;url?:unknown}}>|undefined)?.['io.modelcontextprotocol/clientCapabilities']?.elicitation;
+    const chat:ChatReply={capable:!!elicitation&&(!!elicitation.form||!elicitation.url),state:ctx.mcpReq.requestState(),answer:ctx.mcpReq.inputResponses?.confirm};
+    return invoke(req,request.params.name,request.params.arguments??{},ctx.mcpReq._meta?.wheremymcp_approval_id??ctx.mcpReq._meta?.unifymcp_approval_id,AbortSignal.any([ctx.mcpReq.signal,disconnect.signal]),chat);
+   });
    return server;
   },{legacy:'stateless',maxRequestBodySize:hub.config.maxBodyBytes,maxSubscriptions:0,onerror:()=>{}});
   try{
