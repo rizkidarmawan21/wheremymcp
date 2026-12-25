@@ -9,7 +9,7 @@ const steps = [
   { page: "connections", title: "Servers that need a login", text: "Store the token, API key or OAuth login here, then choose it as the account of the server. Agents never see it." },
   { page: "profiles", title: "Choose what agents may use", text: "A profile is a set of tools. Default is enough to start. Add another when one agent should get fewer tools." },
   { page: "clients", title: "Connect your agent", text: "Connect an agent creates its token and the configuration to paste into Claude Code, Codex or another agent. The token is shown only once." },
-  { page: "approvals", title: "Calls that wait for you", text: "Delete tools always need your approval. Write tools do too, unless you let them run directly in the settings of their server." },
+  { page: "approvals", title: "Calls that wait for you", text: "Write and delete tools need your approval, unless you let them run directly in the settings of their server." },
   { page: "audit", title: "See what happened", text: "Every call is listed here with its result. Look here first when an agent says that a tool failed." },
 ]
 

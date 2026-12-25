@@ -15,7 +15,7 @@ import { serverReady, type Client, type PendingCall, type Server, type Tool } fr
 export function ApprovalsPage() {
   return (
     <>
-      <PageHeader description="Calls that an agent may not make on its own wait here. Delete tools always need your approval; write tools do unless their server lets them run directly." />
+      <PageHeader description="Calls that an agent may not make on its own wait here. Write and delete tools do, unless their server lets them run directly." />
       <WaitingCalls />
       <Details summary="Approve a call by hand">
         <ManualApproval />
@@ -125,7 +125,7 @@ function ManualApproval() {
     const direct = new Set(servers.upstreams.filter((server) => server.write_policy === "allow").map((server) => server.id))
     return {
       clients: clients.clients.filter((client) => client.status === "active"),
-      tools: tools.tools.filter((tool) => serverReady(tool) && (tool.risk === "delete" || (tool.risk === "write" && !direct.has(tool.upstream_id)))),
+      tools: tools.tools.filter((tool) => serverReady(tool) && ((tool.risk === "delete" || tool.risk === "write") && !direct.has(tool.upstream_id))),
     }
   })
   return (

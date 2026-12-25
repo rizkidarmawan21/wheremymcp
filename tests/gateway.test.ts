@@ -269,19 +269,39 @@ const ready=async(f:any,risk:string,policy?:string)=>{
 };
 const codeOf=async(call:Promise<unknown>)=>{try{await call;}catch(error){return (error as any).data?.code;}return 'success';};
 
-test('trusted servers run writes directly while deletes still need one-use approval',async t=>{
+test('trusted servers run writes and deletes directly, and approve keeps asking for both',async t=>{
  const f=await fixture(t),{u,tool,status}=await ready(f,'write'),c=await f.client(),call=()=>c.callTool({name:tool.gateway_name,arguments:{text:'x'}});
  assert.equal(await codeOf(call()),'approval_required');assert.equal(f.getCalls(),0);
  await f.api('PATCH',`/api/v1/upstreams/${u.id}`,{write_policy:'allow'});assert.equal(status(),'active','Policy edits must not take the server out of service');
  assert.equal(await codeOf(call()),'success');assert.equal(f.getCalls(),1);
  const unneeded=await f.app.inject({method:'POST',url:'/api/v1/approvals',headers:{'x-owner':'yes'},payload:{client_id:'client',tool_id:tool.id,arguments:{text:'x'}}});assert.match(unneeded.body,/approval_not_required/);
  await f.api('POST',`/api/v1/tools/${tool.id}/approve`,{risk:'delete',enabled:true});f.db.prepare("UPDATE profile_grant SET action_class='delete'").run();
- assert.equal(await codeOf(call()),'approval_required');assert.equal(f.getCalls(),1);
+ assert.equal(await codeOf(call()),'success','On an allow server a delete runs at once');assert.equal(f.getCalls(),2);
+ assert.ok(f.events.some((event:any)=>event.action==='tool.run_direct'&&event.resource===tool.id&&event.detail==='write_policy_allow'),'a direct delete is audited as such');
+ await f.api('PATCH',`/api/v1/upstreams/${u.id}`,{write_policy:'approve'});
+ assert.equal(await codeOf(call()),'approval_required');assert.equal(f.getCalls(),2);
  const {approval_id}=await f.api('POST','/api/v1/approvals',{client_id:'client',tool_id:tool.id,arguments:{text:'x'}});
  assert.equal(await codeOf(c.callTool({name:tool.gateway_name,arguments:{text:'x'},_meta:{wheremymcp_approval_id:approval_id}})),'success');
+ assert.ok(f.events.some((event:any)=>event.action==='approval.use'&&event.detail==='approved_in_dashboard'),'an approved delete keeps its own audit entry');
+ assert.ok(!f.events.some((event:any)=>event.action==='tool.run_direct'&&event.resource===tool.id&&event.latency_ms===undefined&&event.detail!=='write_policy_allow'));
+ await f.api('PATCH',`/api/v1/upstreams/${u.id}`,{write_policy:'allow'});
  const moved=await f.api('PATCH',`/api/v1/upstreams/${u.id}`,{url:u.url+'?'.replace('?','/'),allowed_private_ips:['127.0.0.1']});
  assert.equal(moved.upstream.write_policy,'approve','A new endpoint must not inherit trust');assert.equal(moved.upstream.status,'registered');
 });
+
+test('a delete on an allow server stops at an emergency stop or a revoked grant, and a rebind returns it to approve',async t=>{
+ const f=await fixture(t),{u,tool}=await ready(f,'delete','allow'),c=await f.client(),call=()=>c.callTool({name:tool.gateway_name,arguments:{text:'x'}});
+ assert.equal(await codeOf(call()),'success');assert.equal(f.getCalls(),1);
+ f.settings.set('emergency_stop','true');assert.equal(await codeOf(call()),'gateway_stopped');assert.equal(f.getCalls(),1);
+ f.settings.set('emergency_stop','false');
+ f.db.prepare('DELETE FROM profile_grant WHERE tool_id=?').run(tool.id);assert.notEqual(await codeOf(call()),'success');assert.equal(f.getCalls(),1);
+ f.db.prepare('INSERT INTO profile_grant VALUES(?,?,NULL,?)').run('profile',tool.id,'delete');
+ assert.equal(await codeOf(call()),'success');assert.equal(f.getCalls(),2);
+ const moved=await f.api('PATCH',`/api/v1/upstreams/${u.id}`,{url:u.url+'/',allowed_private_ips:['127.0.0.1']});
+ assert.equal(moved.upstream.write_policy,'approve','A rebound server starts at approve again');assert.equal(moved.upstream.status,'registered');
+ assert.equal(await codeOf(call()),'tool_unavailable','A rebound server is paused until it is enabled again');assert.equal(f.getCalls(),2);
+});
+
 
 test('a policy change to approve during connection setup stops the write',async t=>{
  const f=await fixture(t);f.db.prepare('INSERT INTO connection VALUES(?,?,?,?,?,?,?,?,?,?)').run('connection','bearer','a','active',null,'[]','{}','{}',null,0);

@@ -55,7 +55,7 @@ When an agent makes a call that needs approval, the page lists it within a few s
 
 ### Confirm deletes in chat
 
-A switch per server, under **Edit**. It is off by default, and only the signed-in owner can change it. With it on, a delete call asks you in the agent's own dialog (MCP elicitation) and also appears on the Approvals page.
+A switch per server, under **Edit**. It is off by default, and only the signed-in owner can change it. With it on, a delete call asks you in the agent's own dialog (MCP elicitation) and also appears on the Approvals page. It does not apply to a server whose write policy is `allow`: there the tools run at once and the switch is hidden.
 
 **The gateway trusts the client program to ask.** It cannot check that a person answered. Anyone who holds the client token can answer "accept" without you, including an agent that can run shell commands with that token (raw HTTP), and a Claude Code `Elicitation` hook can do the same. Leave the switch off for a server where that is not acceptable.
 
@@ -88,7 +88,7 @@ Forms use native labeled controls. Dialogs and menus trap and restore focus, and
 
 ## Profiles and tool access
 
-A profile is an allowlist shared by the agent clients assigned to it. A grant allows one tool through its specific server account and reviewed risk classification. A profile with no grants exposes no tools. Delete tools always require a one-use approval for each call; write tools require one unless the server's write policy allows them.
+A profile is an allowlist shared by the agent clients assigned to it. A grant allows one tool through its specific server account and reviewed risk classification. A profile with no grants exposes no tools. Write and delete tools require a one-use approval for each call, unless the server's write policy is `allow`; then they run directly, and each direct delete is audited as `tool.run_direct`.
 
 Use **Edit tools**, check whole servers or single tools, and choose **Save access**. Uncheck a tool to remove its grant. **Clear** removes every check; changes apply only after saving. The names that agents see are under **Technical details** of a tool, while permission controls use the original tool names and descriptions.
 
@@ -98,7 +98,7 @@ A custom profile can be deleted. If clients use it, the confirmation requires a 
 
 1. Add the accounts that your servers need.
 2. Add each server with **I trust this server** on. For servers that already exist, select them under **MCP servers** and choose **Enable tools**. The batch reads each tool list again and reports every server that failed; a failed server gets no new tools.
-3. **Let write tools run without approval** sets the server's write policy. Delete tools always need approval.
+3. **Let write and delete tools run without asking** sets the server's write policy. Then write and delete tools run at once, without the Approvals page or a chat dialog, and deleted data may be gone for good. Only the owner can set it.
 4. Under **Agent clients**, connect an agent with the Default profile.
 
 A tool that changes after it was enabled is paused until the owner enables the current version.

@@ -185,6 +185,13 @@ test('expiry, restart, emergency stop and a changed tool end a question',async t
  assert.equal((await answer(q)).code,'approval_required');assert.equal(f.calls(),0);
 });
 
+test('a server that runs its tools directly never asks in chat, even with the switch on',async t=>{
+ const f=await fixture(t),a=await f.agent('one');await f.chat(true);
+ await f.ok('PATCH',`/api/v1/upstreams/${f.server.id}`,{write_policy:'allow'});
+ assert.equal((await a.call(args,{state:'x.y',answer:accept})).code,'success');assert.equal(f.calls(),1);
+ assert.deepEqual(f.audits('approval.ask'),[]);assert.equal((await f.waiting()).length,0);
+});
+
 test('clients without form elicitation, writes, management clients and unreadable calls use the Approvals page',async t=>{
  const f=await fixture(t),a=await f.agent('one');await f.chat(true);
  assert.equal((await a.call(args,{capabilities:{}})).code,'approval_required');

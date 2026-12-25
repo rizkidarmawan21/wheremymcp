@@ -63,7 +63,7 @@ test('owner manages accounts, servers, tools, access and clients through the rea
     await dialog.getByLabel('Account', {exact: true}).selectOption(connection.id);
     await dialog.getByLabel('Private IP addresses to allow').fill('10.0.0.0/8');
     await dialog.getByLabel('I trust this server: enable its tools now').click();
-    assert.equal(await dialog.getByLabel('Let write tools run without approval').count(), 0);
+    assert.equal(await dialog.getByLabel('Let write and delete tools run without asking').count(), 0);
     await button('Add server').click();
     await dialog.getByRole('alert').waitFor();
     assert.equal(count('SELECT count(*) FROM upstream'), 0, 'An IP range must be refused');
@@ -159,7 +159,7 @@ test('owner manages accounts, servers, tools, access and clients through the rea
 
     await view('servers');
     await menu('Local notes', 'Edit');
-    await dialog.getByLabel('Let write tools run without approval').click();
+    await dialog.getByLabel('Let write and delete tools run without asking').click();
     await button('Save changes').click();
     await closed();
     assert.equal(row('SELECT write_policy FROM upstream WHERE id=?', server.id).write_policy, 'allow');

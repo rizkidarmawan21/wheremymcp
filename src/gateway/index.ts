@@ -80,7 +80,8 @@ export function classifyRisk(name:string,hints:Record<string,unknown>):'read'|'w
  const words=name.replace(/([a-z0-9])([A-Z])/g,'$1_$2').replace(/([A-Z])([A-Z][a-z])/g,'$1_$2').toLowerCase().split(/[_\-.:]+/);
  return words.some(word=>destructiveWords.has(word))?'delete':'write';
 }
-const needsApproval=(risk:string,upstream:Upstream)=>risk==='delete'||(risk==='write'&&upstream.write_policy!=='allow');
+// Write and delete tools need approval unless the owner set the server to run them directly (D-014).
+const needsApproval=(risk:string,upstream:Upstream)=>risk!=='read'&&upstream.write_policy!=='allow';
 // An approval given from the page lasts long enough to tell the agent to repeat its call.
 const approvedLifetime=300_000;
 const maxCalls=32,maxServerCalls=8,breakerFailures=5,breakerPause=30_000;
@@ -498,7 +499,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
       if(!consumeApproval(c.id,row.id,hash,approval))throw blocked(c,row,fresh,args,incomingToken);
       audit('approval.use',row.id,'success','approved_in_dashboard',c.id);
      }
-    }
+    }else if(row.risk==='delete')audit('tool.run_direct',row.id,'success','write_policy_allow',c.id);
     dispatched=true;const output=await cancellable(call(),signal);
     authorization(hub.requireClient(req),row);signal.throwIfAborted();bounded(output,1_048_576);
     const incoming=req.headers.authorization?.replace(/^Bearer /i,'')??'';

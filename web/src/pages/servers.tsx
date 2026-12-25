@@ -31,10 +31,10 @@ export const ServerStatus = ({ status }: { status: string }) => {
 
 const writesField: FieldSpec = {
   name: "allow_writes",
-  label: "Let write tools run without approval",
+  label: "Let write and delete tools run without asking",
   type: "switch",
   value: false,
-  hint: "Agents can then create and change data on this server directly. Delete tools always need your approval.",
+  hint: "Write AND delete tools on this server then run at once, without the Approvals page or a chat dialog. Deleted data may be gone for good.",
 }
 
 const chatField: FieldSpec = {
@@ -42,6 +42,8 @@ const chatField: FieldSpec = {
   label: "Confirm deletes in chat",
   type: "switch",
   value: false,
+  // Off when the server runs its tools directly: a delete then does not wait for anyone.
+  when: (values) => !values.allow_writes,
   hint: "Delete calls ask in the agent's own dialog. The gateway cannot check that a person answered: any token you issued or accepted can confirm without you, by raw HTTP or an Elicitation hook. Cancel, no answer, clients without a dialog and other tokens wait on the Approvals page.",
 }
 
@@ -192,7 +194,7 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
         </p>
       ))}
       <Form submit={submit} fields={shownFields} values={shownValues} onChange={(name, value) => setValues((previous) => ({ ...previous, [name]: value }))} onSubmit={submitForm}>
-        {(values) => (server && values.chat_confirm ? <ChatConfirmClients server={server} /> : null)}
+        {(values) => (server && values.chat_confirm && !values.allow_writes ? <ChatConfirmClients server={server} /> : null)}
       </Form>
     </div>
   )

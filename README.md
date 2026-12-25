@@ -20,7 +20,7 @@ Development release. Review the [current limitations](#current-limitations) befo
 | Tool approval | Enable the current tools of selected trusted servers in bulk, or review them one by one. Metadata changes quarantine affected tools until explicitly approved again. |
 | Profiles and clients | Select whole MCP servers or all available tools for a profile. Exact tools and account bindings stay enforced. Issue, rotate, expire or revoke client tokens. |
 | Multiple accounts | Keep account connections under distinct aliases and stable IDs, with encrypted provider credentials. |
-| Write policy | Let write tools of a trusted server run directly, or require approval for each call. Delete tools always need approval. |
+| Write policy | Let write and delete tools of a trusted server run directly, or require approval for each call. Running directly includes deletes, with no second chance. |
 | Approvals | Approve or reject a blocked call with one click; each approval covers one client, one tool and one exact argument object, once. |
 | Management MCP | Optionally enable Read/Write/Delete administration on a client token. The same `/mcp` connection serves provider and management tools. |
 | Owner dashboard | Manage connections, servers, grants, clients, skills, MFA, audit events and backups. |
@@ -77,7 +77,7 @@ Log in and enable authenticator MFA under **Security**. Owner claim closes boots
 4. Under **Agent clients**, choose **Connect an agent**. Save the token when it appears, and follow the steps shown under it.
 5. The steps set the token in the client's environment, add the gateway with the client's own command where it has one, and check the connection to `/mcp`.
 
-Delete calls always need approval under **Approvals**. Write calls need it too, unless the server lets write tools run directly. A blocked call appears there by itself: approve it, then ask the agent to repeat the same call. See [gateway compatibility](docs/compatibility/gateway.md) for protocol details and limits.
+Write and delete calls need approval under **Approvals**, unless the server lets its tools run directly (write policy `allow`); then deletes run at once too. A blocked call appears there by itself: approve it, then ask the agent to repeat the same call. See [gateway compatibility](docs/compatibility/gateway.md) for protocol details and limits.
 
 ## Connect an agent
 

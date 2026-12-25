@@ -21,7 +21,7 @@ const areas = [
   {
     title: "Sources: what your agents can reach",
     pages: [
-      { href: "#servers", name: "MCP servers", text: "Add, change, pause or remove servers, and decide if their write tools need approval." },
+      { href: "#servers", name: "MCP servers", text: "Add, change, pause or remove servers, and decide if their write and delete tools need approval." },
       { href: "#tools", name: "Tools", text: "Look up a tool, and correct it if it is wrongly marked as read, write or delete." },
       { href: "#connections", name: "Accounts", text: "Tokens and logins for servers that ask for one. You can skip this if yours do not." },
       { href: "#skills", name: "Skills", text: "Optional. Reviewed instruction files that the command line copies into an agent's folder." },

@@ -2,6 +2,7 @@
 
 ## Unreleased — 0.1.0 candidate
 
+- Write policy `allow` now covers delete tools too (D-014). On a server set to run directly, its write and delete tools run at once, without the Approvals page or a chat dialog, and the audit log marks each such delete as `tool.run_direct`. Deleted data may be gone for good. Only the owner can set it; new, imported and rebound servers start at approval, and `approve` keeps approval for both. Existing servers already on `allow` get this at the upgrade, with no change to their stored setting, so a delete on them now runs at once. Confirm deletes in chat does not apply while the policy is `allow`.
 - Accept an existing client token for chat confirmation: under Edit, the owner accepts a token issued before the mark existed, without a rotation, after a confirm step. The acceptance covers every server with chat confirmation that the client can use, and undo removes it everywhere. Owner only; not for revoked or expired clients, nor for a token a management client issued (rotate it yourself). Audited.
 - Confirm deletes in chat: an optional switch per server, off by default. A delete call then asks in the client's own dialog (Claude Code tested; only for client tokens the owner issued, so rotate older ones once or accept them under Edit). The gateway trusts the client program: anyone with the client token, or an `Elicitation` hook, can confirm without a person. See `docs/dashboard.md`.
 - Client setup shows a command for Claude Code, Codex, Gemini CLI, Hermes, OpenCode and Pi, with steps to set the token without shell history, check the connection and restart; the configuration file is the second view. Cursor and other clients keep the file. The Hermes configuration now reads `MCP_WHEREMYMCP_API_KEY`, the variable its command uses; existing Hermes files keep working.
@@ -19,7 +20,7 @@
 - Stdio servers: the owner can register a command, with encrypted environment variables, and all agents share one process. Database schema 7.
 - Audit log keeps the newest 100000 rows in each bucket (owner, system, delegated management, and shared clients), up from 10000 for owner, system and management.
 - New owner dashboard built with React and shadcn/ui: adding a server can enable its tools and grant the Default profile in one step, and the overview charts tool calls. Building from source now builds the dashboard too.
-- Write policy per server: the owner can let write tools of a trusted server run without per-call approval. Delete tools always need approval.
+- Write policy per server: the owner can let write tools of a trusted server run without per-call approval. Delete tools need approval too, unless the server is set to run them directly (see the top entry).
 - Readable tool names, `<server>__<tool>`. Existing generated names change on upgrade; clients must reload their tool list.
 - Up to 8 parallel calls per server, automatic recovery after outages, and specific error codes for agents.
 - Client configurations for Hermes, OpenCode and Pi.
