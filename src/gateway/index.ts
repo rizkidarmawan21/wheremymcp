@@ -13,7 +13,7 @@ import {isStdio,launchSchema,launchSecrets,metadataSecrets,ProcessPool,redactSec
 import {gatewayToolName} from '../names.js';
 import {pendingApprovals,pendingLifetime,pendingMaxBytes,redactArguments,type PendingRequest} from './pending.js';
 import {safeReason,type Log} from '../log.js';
-import {chatConfirmOn,setChatConfirm,chatQuestions,questionText,questionLifetime} from './chat-confirm.js';
+import {chatConfirmOn,setChatConfirm,chatQuestions,questionText,questionLifetime,delegatedToken} from './chat-confirm.js';
 export {safeFetch,validateTarget} from './network.js';
 
 type Upstream={id:string;name:string;url:string;connection_id:string|null;status:string;allowed_private_ips:string;timeout_ms:number;created_at:number;write_policy:'approve'|'allow';launch?:string|null};
@@ -371,12 +371,14 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
  }
  const approvedExists=(clientId:string,toolId:string,hash:string)=>!!hub.db.prepare('SELECT 1 FROM approval WHERE client_id=? AND tool_id=? AND arguments_hash=? AND expires_at>? AND used_at IS NULL').get(clientId,toolId,hash,Date.now());
  // Uses one approval: the named one, or without an ID any unused one for exactly this call. One statement, so it cannot be used twice.
+ // Calls accepted in the chat and not yet sent. A dashboard approval used for the same call meanwhile cancels them.
+ const accepted=new Map<string,Set<{cancelled:boolean}>>();
  function consumeApproval(clientId:string,toolId:string,hash:string,approval:unknown):boolean{
   const now=Date.now();
   const changes=typeof approval==='string'
    ?hub.db.prepare('UPDATE approval SET used_at=? WHERE id=? AND client_id=? AND tool_id=? AND arguments_hash=? AND expires_at>? AND used_at IS NULL').run(now,approval,clientId,toolId,hash,now).changes
    :hub.db.prepare('UPDATE approval SET used_at=? WHERE used_at IS NULL AND id=(SELECT id FROM approval WHERE client_id=? AND tool_id=? AND arguments_hash=? AND expires_at>? AND used_at IS NULL LIMIT 1)').run(now,clientId,toolId,hash,now).changes;
-  if(changes===1){pending.remove(requestKey(clientId,toolId,hash));questions.drop(requestKey(clientId,toolId,hash));}
+  if(changes===1){pending.remove(requestKey(clientId,toolId,hash));questions.drop(requestKey(clientId,toolId,hash));for(const call of accepted.get(requestKey(clientId,toolId,hash))??[])call.cancelled=true;}
   return changes===1;
  }
  // A delete is not approved from a view with something hidden in it.
@@ -398,7 +400,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
  }
  const freshClient=(id:string)=>hub.db.prepare('SELECT * FROM client WHERE id=?').get(id) as ClientRow&{token_hash?:string;management_scopes?:string};
  // Management clients keep the dashboard approval.
- const chatAllowed=(req:FastifyRequest,client:ClientRow,tool:ToolRow,u:Upstream)=>tool.risk==='delete'&&chatConfirmOn(hub,u.id)&&!isDelegated(req)&&!JSON.parse(freshClient(client.id).management_scopes??'[]').length;
+ const chatAllowed=(req:FastifyRequest,client:ClientRow,tool:ToolRow,u:Upstream)=>tool.risk==='delete'&&chatConfirmOn(hub,u.id)&&!isDelegated(req)&&!delegatedToken(hub,client.id)&&!JSON.parse(freshClient(client.id).management_scopes??'[]').length;
  // A question for the client's dialog, about a call that already waits on the Approvals page.
  function ask(client:ClientRow,tool:ToolRow,u:Upstream,key:string):InputRequiredResult|undefined{
   const entry=pending.find(key);if(!entry||entry.rejected||entry.redacted||entry.chatClosed)return undefined;
@@ -447,7 +449,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
 
  async function invoke(req:FastifyRequest,name:string,args:Record<string,unknown>,approval:unknown,cancel:AbortSignal,chat:ChatReply):Promise<CallToolResult|InputRequiredResult>{
   const start=Date.now();let principal='client',resource='unknown';let release:(()=>void)|undefined,timer:NodeJS.Timeout|undefined;
-  let u:Upstream|undefined,tool:ToolRow|undefined,denied:unknown,contacted=false,dispatched=false;const secrets:string[]=[];
+  let u:Upstream|undefined,tool:ToolRow|undefined,denied:unknown,contacted=false,dispatched=false,forget:(()=>void)|undefined;const secrets:string[]=[];
   const deadline=new AbortController(),revoked=new AbortController();
   const outbound=(outcome:string,reason?:string)=>{if(u&&(contacted||dispatched))log({event:'upstream',operation:'tool_call',server_id:u.id,tool:tool!.name,outcome,reason,latency_ms:Date.now()-start});};
   try{
@@ -458,6 +460,11 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
    const key=requestKey(c.id,row.id,hash),inChat=typeof approval!=='string'&&chatAllowed(req,c,row,server),replied=chat.state!==undefined||chat.answer!==undefined;
    // Set only by an accept that matches a question of this gateway for exactly this call.
    const chatStamp=inChat&&replied?answered(c,row,server,args,incomingToken,chat):undefined;
+   const mine={cancelled:false};
+   if(chatStamp){
+    const calls=accepted.get(key)??new Set();accepted.set(key,calls.add(mine));
+    forget=()=>{calls.delete(mine);if(!calls.size)accepted.delete(key);};
+   }
    if(needsApproval(row.risk,server)&&typeof approval!=='string'&&!chatStamp&&!approvedExists(c.id,row.id,hash)){
     const refusal=blocked(c,row,server,args,incomingToken);
     const question=inChat&&!replied&&chat.capable?ask(c,row,server,key):undefined;
@@ -473,7 +480,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
    const execute=async(call:()=>Promise<CallToolResult>,known:string[]):Promise<CallToolResult>=>{
     secrets.push(...known);const fresh=authorization(hub.requireClient(req),row);signal.throwIfAborted();
     if(needsApproval(row.risk,fresh)){
-     if(chatStamp&&chatAllowed(req,c,row,fresh)&&chatStamp===stampOf(freshClient(c.id),row,fresh)&&!pending.find(key)?.rejected){
+     if(chatStamp&&!mine.cancelled&&chatAllowed(req,c,row,fresh)&&chatStamp===stampOf(freshClient(c.id),row,fresh)&&!pending.find(key)?.rejected){
       // An approval given on the page for the same call is used up too, so it cannot run it a second time.
       consumeApproval(c.id,row.id,hash,undefined);pending.remove(key);audit('approval.use',row.id,'success','approved_in_chat',c.id);
      }else{
@@ -499,7 +506,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
    const incoming=req.headers.authorization?.replace(/^Bearer /i,'')??'';
    // Redacted before the cut, so a secret split by the cut never shows.
    throw new ProtocolError(-32000,(redact(message,[...secrets,incoming]) as string).slice(0,500),{code});
-  }finally{if(timer)clearInterval(timer);release?.();}
+  }finally{if(timer)clearInterval(timer);release?.();forget?.();}
  }
  // Turns any failure into a controlled code; `failed` counts against the server, `alive` clears its failure count.
  function describe(error:unknown,state:{cancelled:boolean;denied:unknown;late:boolean;contacted:boolean;dispatched:boolean;risk?:string}):{code:CallCode;message:string;failed:boolean;alive:boolean}{

@@ -26,7 +26,10 @@ async function fixture(t:any){
   server.setRequestHandler('tools/list',()=>({tools:[{name:'thing-delete',inputSchema:schema},{name:'other-delete',inputSchema:schema},{name:'thing-update',inputSchema:schema}]}));
   server.setRequestHandler('tools/call',()=>{calls++;return {content:[{type:'text',text:'done'}]};});return server;
  });
- const node=toNodeHandler(handler),upstream=createServer((req,res)=>void node(req,res));
+ // Holds the next upstream request until release(), to stop a call between its accept and its dispatch.
+ let gate:{reached:()=>void;released:Promise<void>}|undefined;
+ const hold=()=>{let release!:()=>void,reached!:()=>void;const released=new Promise<void>(r=>release=r),arrived=new Promise<void>(r=>reached=r);gate={reached,released};return {arrived,release};};
+ const node=toNodeHandler(handler),upstream=createServer(async(req,res)=>{const held=gate;gate=undefined;if(held){held.reached();await held.released;}await node(req,res);});
  await new Promise<void>(resolve=>upstream.listen(0,'127.0.0.1',resolve));
  const probe=createServer();await new Promise<void>(resolve=>probe.listen(0,'127.0.0.1',resolve));const port=(probe.address() as any).port;await new Promise<void>(resolve=>probe.close(()=>resolve()));
  const dir=await mkdtemp(join(tmpdir(),'wheremymcp-chat-')),config=loadConfig({HUB_DATA_DIR:dir,HUB_PORT:String(port)}),key=randomBytes(32);
@@ -45,8 +48,7 @@ async function fixture(t:any){
  for(const tool of [remove,other,update])hub.db.prepare('INSERT INTO profile_grant VALUES(?,?,NULL,?)').run(profile,tool.id,tool.risk);
  const chat=(on:boolean)=>ok('PATCH',`/api/v1/upstreams/${server.id}`,{chat_confirm:on});
  const isOn=async()=>(await ok('GET','/api/v1/upstreams')).upstreams.find((u:any)=>u.id===server.id).chat_confirm as boolean;
- const agent=async(name:string)=>{
-  const {client,token}=await ok('POST','/api/v1/clients',{name,kind:'claude',profile_id:profile});
+ const as=(token:string)=>{
   // One raw request of protocol 2026-07-28, so that a test controls every field a client could forge.
   const call=async(args:Record<string,unknown>,extra:{tool?:any;state?:string;answer?:unknown;capabilities?:unknown}={})=>{
    const name=(extra.tool??remove).gateway_name,version='2026-07-28';
@@ -55,12 +57,16 @@ async function fixture(t:any){
    if(body.error)return {code:String(body.error.data?.code??body.error.message)};
    return body.result.resultType==='input_required'?{code:'ask',state:body.result.requestState as string,message:body.result.inputRequests.confirm.params.message as string}:{code:'success'};
   };
-  return {id:client.id as string,token:token as string,call};
+  return call;
+ };
+ const agent=async(name:string)=>{
+  const {client,token}=await ok('POST','/api/v1/clients',{name,kind:'claude',profile_id:profile});
+  return {id:client.id as string,token:token as string,call:as(token)};
  };
  const waiting=async()=>(await ok('GET','/api/v1/approvals/pending')).requests as any[];
  const restart=async()=>{await app.close();hub.close();hub=new Hub(join(dir,'hub.sqlite'),key,config);app=await createApp(hub);await app.listen({host:'127.0.0.1',port});};
  const audits=(action:string)=>(hub.db.prepare('SELECT detail FROM audit_event WHERE action=? ORDER BY ts').all(action) as {detail:string}[]).map(row=>JSON.parse(row.detail).code as string);
- return {get hub(){return hub;},config,sdks,server,url,remove,other,update,chat,isOn,agent,send,ok,waiting,restart,audits,calls:()=>calls};
+ return {get hub(){return hub;},config,sdks,server,url,remove,other,update,chat,isOn,agent,as,send,ok,waiting,restart,audits,hold,calls:()=>calls};
 }
 const accept={action:'accept',content:{}},decline={action:'decline'},cancel={action:'cancel'};
 const args={id:'x'};
@@ -77,7 +83,7 @@ test('off by default: delete calls behave as before, whatever the client sends',
 
 test('an accept runs the exact call once; wrong, forged or repeated answers never run',async t=>{
  const f=await fixture(t),a=await f.agent('one'),b=await f.agent('two');await f.chat(true);
- const asked=await a.call(args);assert.equal(asked.code,'ask');assert.equal(asked.message,'Delete: "thing-delete" on "demo"\n{"id":"x"}');
+ const asked=await a.call(args);assert.equal(asked.code,'ask');assert.equal(asked.message,'thing-delete on "demo"\n{"id":"x"}');
  assert.equal((await f.waiting()).length,1,'it also waits on the Approvals page');
  // A repeat without an answer asks again and runs nothing.
  const again=await a.call(args);assert.equal(again.code,'ask');
@@ -119,6 +125,40 @@ test('a dashboard decision while the dialog is open: one run at most, and a reje
  const next={id:'y'},r=await a.call(next),waiting=(await f.waiting()).find(w=>w.arguments.includes('"y"'));
  await f.ok('POST',`/api/v1/approvals/pending/${waiting.id}/reject`,{});
  assert.equal((await a.call(next,{state:r.state,answer:accept})).code,'approval_rejected');assert.equal(f.calls(),1);
+});
+
+test('a dashboard approval used by a parallel identical call cancels the accepted one',async t=>{
+ const f=await fixture(t),a=await f.agent('one');await f.chat(true);
+ const q=await a.call(args),[request]=await f.waiting();await f.ok('POST',`/api/v1/approvals/pending/${request.id}/approve`,{});
+ const held=f.hold(),first=a.call(args,{state:q.state,answer:accept});await held.arrived;
+ assert.equal((await a.call(args)).code,'success');held.release();
+ assert.equal((await first).code,'approval_required');assert.equal(f.calls(),1);
+ assert.deepEqual(f.audits('approval.use'),['approved_in_dashboard']);
+});
+
+test('a token issued or rotated by a management client is never asked until the owner rotates it',async t=>{
+ const f=await fixture(t);await f.chat(true);
+ const profile=(f.hub.db.prepare('SELECT id FROM profile WHERE is_default=1').get() as any).id;
+ const {client,token}=await f.ok('POST','/api/v1/clients',{name:'manager',kind:'claude',profile_id:profile});
+ f.hub.db.prepare('UPDATE client SET management_scopes=? WHERE id=?').run('["read","write"]',client.id);
+ const manager=new Client({name:'m',version:'1'},{versionNegotiation:{mode:'auto'}});f.sdks.push(manager);
+ await manager.connect(new StreamableHTTPClientTransport(new URL(f.config.origin+'/mcp'),{requestInit:{headers:{authorization:'Bearer '+token}}}));
+ const names=(await manager.listTools()).tools.map(tool=>tool.name);
+ const manage=async(operation:string,input:Record<string,unknown>)=>{const result=await manager.callTool({name:names.find(name=>name.endsWith(operation))!,arguments:input}) as any;assert.ok(!result.isError,JSON.stringify(result));return JSON.parse(result.content[0].text);};
+ const issued=await manage('client_create',{name:'made',kind:'claude',profile_id:profile});
+ const owned=await f.agent('owned'),rotated=await manage('client_rotate',{id:owned.id});
+ const made=f.as(issued.token),taken=f.as(rotated.token);
+ for(const call of [made,taken]){
+  assert.equal((await call(args)).code,'approval_required');
+  assert.equal((await call(args,{state:'x.y',answer:accept})).code,'approval_required');
+ }
+ assert.deepEqual(f.audits('approval.ask'),[]);assert.equal(f.calls(),0);
+ // Without the mark, as for a token issued before it existed, the audit log still tells.
+ f.hub.db.prepare("DELETE FROM settings WHERE key LIKE 'delegated_token:%'").run();
+ assert.equal((await made(args)).code,'approval_required');assert.equal((await taken(args)).code,'approval_required');
+ f.hub.db.prepare('INSERT INTO settings VALUES(?,?)').run('delegated_token:'+issued.client.id,'true');
+ const fresh=await f.ok('POST',`/api/v1/clients/${issued.client.id}/rotate`,{});
+ assert.equal((await f.as(fresh.token)({id:'y'})).code,'ask');
 });
 
 test('expiry, restart, emergency stop and a changed tool end a question',async t=>{
@@ -189,9 +229,9 @@ test('open questions are single use, signed and capped',t=>{
  for(let c=1;c<questionsTotal/questionsPerClient;c++)for(let i=0;i<questionsPerClient;i++)assert.ok(store.issue(q('c'+c,c+'-'+i)));
  assert.equal(store.issue(q('z','z')),undefined,'total cap');
  assert.match(questionText('a\u202Eb','t\nx','{}')!,/a\\u\{202E\}b/);
- const long=questionText('s','t',JSON.stringify({id:'x'.repeat(100)}))!.split('\n');assert.equal(long.length,3);assert.ok(long.every(row=>row.length<=60));
- for(const id of ['x'.repeat(113),'\u754C'.repeat(60),'a\n'.repeat(60)])assert.equal(questionText('s','t',JSON.stringify({id})),undefined);
- assert.equal(questionText('s'.repeat(60),'t','{}'),undefined);
+ const long=questionText('s','t',JSON.stringify({id:'x'.repeat(55)}))!.split('\n');assert.equal(long.length,3);assert.ok(long.every(row=>row.length<=32));
+ for(const id of ['x'.repeat(56),'\u754C'.repeat(32),'a\n'.repeat(24)])assert.equal(questionText('s','t',JSON.stringify({id})),undefined);
+ assert.equal(questionText('s'.repeat(32),'t',JSON.stringify({id:'x'.repeat(40)})),undefined,'a long name leaves less room');
 });
 
 test('restore and import come back with the switch off',async t=>{
