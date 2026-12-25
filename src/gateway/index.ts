@@ -13,7 +13,7 @@ import {isStdio,launchSchema,launchSecrets,metadataSecrets,ProcessPool,redactSec
 import {gatewayToolName} from '../names.js';
 import {pendingApprovals,pendingLifetime,pendingMaxBytes,redactArguments,type PendingRequest} from './pending.js';
 import {safeReason,type Log} from '../log.js';
-import {chatConfirmOn,setChatConfirm,chatQuestions,questionText,questionLifetime,delegatedToken} from './chat-confirm.js';
+import {chatConfirmOn,setChatConfirm,chatQuestions,questionText,questionLifetime,ownerToken} from './chat-confirm.js';
 export {safeFetch,validateTarget} from './network.js';
 
 type Upstream={id:string;name:string;url:string;connection_id:string|null;status:string;allowed_private_ips:string;timeout_ms:number;created_at:number;write_policy:'approve'|'allow';launch?:string|null};
@@ -324,8 +324,9 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   if(launchChanged){hub.db.prepare('UPDATE upstream SET launch=? WHERE id=?').run(launch,u.id);audit('upstream.command',u.id);}
   if(urlChanged||allowedChanged||launchChanged)hub.setSetting('import_requires_refresh:'+u.id,'true');
   if(rebound)breakers.delete(u.id);
-  // A new endpoint, account or command starts with the switch off, whatever the same request asks for.
-  const chatWas=chatConfirmOn(hub,u.id),chat=rebound||allowedChanged?false:(b.chat_confirm as boolean|undefined)??chatWas;
+  // A new endpoint, account or command starts with the switch off, whatever the same request asks for. So does a name
+  // a management client chose, since the owner reads it in the dialog.
+  const chatWas=chatConfirmOn(hub,u.id),chat=rebound||allowedChanged||(isDelegated(req)&&name!==u.name)?false:(b.chat_confirm as boolean|undefined)??chatWas;
   if(chat!==chatWas){setChatConfirm(hub,u.id,chat);audit('upstream.chat_confirm',u.id,'success',chat?'on':'off');}
   // An approval was given for the old endpoint, account or command.
   if(rebound||allowedChanged)hub.db.prepare('DELETE FROM approval WHERE tool_id IN (SELECT id FROM tool WHERE upstream_id=?)').run(u.id);
@@ -400,7 +401,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
  }
  const freshClient=(id:string)=>hub.db.prepare('SELECT * FROM client WHERE id=?').get(id) as ClientRow&{token_hash?:string;management_scopes?:string};
  // Management clients keep the dashboard approval.
- const chatAllowed=(req:FastifyRequest,client:ClientRow,tool:ToolRow,u:Upstream)=>tool.risk==='delete'&&chatConfirmOn(hub,u.id)&&!isDelegated(req)&&!delegatedToken(hub,client.id)&&!JSON.parse(freshClient(client.id).management_scopes??'[]').length;
+ const chatAllowed=(req:FastifyRequest,client:ClientRow,tool:ToolRow,u:Upstream)=>tool.risk==='delete'&&chatConfirmOn(hub,u.id)&&!isDelegated(req)&&ownerToken(hub,client.id,freshClient(client.id).token_hash)&&!JSON.parse(freshClient(client.id).management_scopes??'[]').length;
  // A question for the client's dialog, about a call that already waits on the Approvals page.
  function ask(client:ClientRow,tool:ToolRow,u:Upstream,key:string):InputRequiredResult|undefined{
   const entry=pending.find(key);if(!entry||entry.rejected||entry.redacted||entry.chatClosed)return undefined;

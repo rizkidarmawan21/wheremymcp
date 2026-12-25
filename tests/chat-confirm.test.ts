@@ -83,7 +83,7 @@ test('off by default: delete calls behave as before, whatever the client sends',
 
 test('an accept runs the exact call once; wrong, forged or repeated answers never run',async t=>{
  const f=await fixture(t),a=await f.agent('one'),b=await f.agent('two');await f.chat(true);
- const asked=await a.call(args);assert.equal(asked.code,'ask');assert.equal(asked.message,'thing-delete on "demo"\n{"id":"x"}');
+ const asked=await a.call(args);assert.equal(asked.code,'ask');assert.equal(asked.message,'Delete: thing-delete\non "demo" {"id":"x"}');
  assert.equal((await f.waiting()).length,1,'it also waits on the Approvals page');
  // A repeat without an answer asks again and runs nothing.
  const again=await a.call(args);assert.equal(again.code,'ask');
@@ -153,12 +153,23 @@ test('a token issued or rotated by a management client is never asked until the 
   assert.equal((await call(args,{state:'x.y',answer:accept})).code,'approval_required');
  }
  assert.deepEqual(f.audits('approval.ask'),[]);assert.equal(f.calls(),0);
- // Without the mark, as for a token issued before it existed, the audit log still tells.
- f.hub.db.prepare("DELETE FROM settings WHERE key LIKE 'delegated_token:%'").run();
- assert.equal((await made(args)).code,'approval_required');assert.equal((await taken(args)).code,'approval_required');
- f.hub.db.prepare('INSERT INTO settings VALUES(?,?)').run('delegated_token:'+issued.client.id,'true');
- const fresh=await f.ok('POST',`/api/v1/clients/${issued.client.id}/rotate`,{});
- assert.equal((await f.as(fresh.token)({id:'y'})).code,'ask');
+ // A token without a mark, as issued before the mark existed, is not asked about either, until the owner rotates it.
+ const older=await f.agent('older');f.hub.db.prepare('DELETE FROM settings WHERE key=?').run('owner_token:'+older.id);
+ assert.equal((await older.call(args)).code,'approval_required');
+ for(const id of [issued.client.id,older.id]){const fresh=await f.ok('POST',`/api/v1/clients/${id}/rotate`,{});assert.equal((await f.as(fresh.token)({id:'y'})).code,'ask');}
+});
+
+test('a management client renaming a server turns its switch off',async t=>{
+ const f=await fixture(t);await f.chat(true);
+ const profile=(f.hub.db.prepare('SELECT id FROM profile WHERE is_default=1').get() as any).id;
+ const {client,token}=await f.ok('POST','/api/v1/clients',{name:'manager',kind:'claude',profile_id:profile});
+ f.hub.db.prepare('UPDATE client SET management_scopes=? WHERE id=?').run('["read","write"]',client.id);
+ const manager=new Client({name:'m',version:'1'},{versionNegotiation:{mode:'auto'}});f.sdks.push(manager);
+ await manager.connect(new StreamableHTTPClientTransport(new URL(f.config.origin+'/mcp'),{requestInit:{headers:{authorization:'Bearer '+token}}}));
+ const update=(await manager.listTools()).tools.find(tool=>tool.name.endsWith('server_update'))!.name;
+ const rename=async(name:string)=>assert.ok(!(await manager.callTool({name:update,arguments:{id:f.server.id,name}})).isError);
+ await rename('demo');assert.equal(await f.isOn(),true,'the same name');
+ await rename('sandbox');assert.equal(await f.isOn(),false);
 });
 
 test('expiry, restart, emergency stop and a changed tool end a question',async t=>{
@@ -228,10 +239,11 @@ test('open questions are single use, signed and capped',t=>{
  assert.equal(store.issue(q('a','more')),undefined);assert.ok(store.issue(q('a','a0')),'the same call replaces its question');
  for(let c=1;c<questionsTotal/questionsPerClient;c++)for(let i=0;i<questionsPerClient;i++)assert.ok(store.issue(q('c'+c,c+'-'+i)));
  assert.equal(store.issue(q('z','z')),undefined,'total cap');
- assert.match(questionText('a\u202Eb','t\nx','{}')!,/a\\u\{202E\}b/);
- const long=questionText('s','t',JSON.stringify({id:'x'.repeat(55)}))!.split('\n');assert.equal(long.length,3);assert.ok(long.every(row=>row.length<=32));
- for(const id of ['x'.repeat(56),'\u754C'.repeat(32),'a\n'.repeat(24)])assert.equal(questionText('s','t',JSON.stringify({id})),undefined);
- assert.equal(questionText('s'.repeat(32),'t',JSON.stringify({id:'x'.repeat(40)})),undefined,'a long name leaves less room');
+ assert.match(questionText('a\u202Eb','t','{}')!,/a\\u\{202E\}b/);assert.ok(!questionText('a\nb','t','{}')!.includes('a\nb'));
+ // `on "s" {"id":"` is 14 columns, the closing quote and brace 2.
+ const long=questionText('s','t',JSON.stringify({id:'x'.repeat(48)}))!.split('\n');assert.equal(long[0],'Delete: t');assert.equal(long.length,3);assert.ok(long.every(row=>row.length<=32));
+ for(const id of ['x'.repeat(49),'\u754C'.repeat(32),'a\n'.repeat(24)])assert.equal(questionText('s','t',JSON.stringify({id})),undefined);
+ assert.equal(questionText('s','t'.repeat(30),JSON.stringify({id:'x'.repeat(20)})),undefined,'a long tool name leaves less room');
 });
 
 test('restore and import come back with the switch off',async t=>{

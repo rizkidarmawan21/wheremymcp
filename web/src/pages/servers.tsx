@@ -41,7 +41,7 @@ const chatField: FieldSpec = {
   label: "Confirm deletes in chat",
   type: "switch",
   value: false,
-  hint: "Delete calls ask you in the agent's own dialog. The gateway cannot check that a person answered: any client with the token can confirm without you, by raw HTTP or an Elicitation hook. Cancel, no answer and clients without a dialog wait on the Approvals page.",
+  hint: "Delete calls ask you in the agent's own dialog. The gateway cannot check that a person answered: any client with the token can confirm without you, by raw HTTP or an Elicitation hook. Cancel, no answer, clients without a dialog and tokens you did not issue wait on the Approvals page. Rotate an older token once to use this.",
 }
 
 async function enableTools(server: Server, allow_writes: boolean) {
