@@ -374,7 +374,7 @@ export function ServersPage() {
             close()
             const paused = moved || ("allowed_private_ips" in data && JSON.stringify(data.allowed_private_ips) !== JSON.stringify(server.allowed_private_ips))
             const reset = allow_writes && upstream.write_policy === "approve"
-            toast.success(paused ? `Server saved. It is paused until you use "Enable tools".${reset ? " Write tools need approval again." : ""}${chat_confirm && !upstream.chat_confirm ? " Confirm deletes in chat is off again." : ""}` : "Server saved.")
+            toast.success(paused ? `Server saved. It is paused until you use "Enable tools".${reset ? " Write and delete tools need approval again." : ""}${chat_confirm && !upstream.chat_confirm ? " Confirm deletes in chat is off again." : ""}` : "Server saved.")
             await query.reload()
           }}
         />
@@ -436,7 +436,7 @@ export function ServersPage() {
                       <TableHead>Status</TableHead>
                       <TableHead className="hidden sm:table-cell">Tools</TableHead>
                       <TableHead className="hidden md:table-cell">Account</TableHead>
-                      <TableHead className="hidden md:table-cell">Writes</TableHead>
+                      <TableHead className="hidden md:table-cell">Write and delete</TableHead>
                       <TableHead className="w-10">
                         <span className="sr-only">Actions</span>
                       </TableHead>

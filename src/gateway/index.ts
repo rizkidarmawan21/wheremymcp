@@ -285,7 +285,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
     hub.db.prepare('UPDATE tool SET risk=?,enabled=1,approved_fingerprint=fingerprint,previous_metadata=NULL WHERE id=?').run(risk,tool.id);
     hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);riskCounts[risk]++;approved++;audit('tool.approve',tool.id,'success','trusted_server_annotations');
    }
-   if(allow_writes!==undefined){const policy=allow_writes?'allow':'approve';hub.db.prepare('UPDATE upstream SET write_policy=? WHERE id=?').run(policy,original.id);if(policy!==current.write_policy)audit('upstream.write_policy',original.id,'success',policy);}
+   if(allow_writes!==undefined){const policy=allow_writes?'allow':'approve';hub.db.prepare('UPDATE upstream SET write_policy=? WHERE id=?').run(policy,original.id);if(policy!==current.write_policy){audit('upstream.write_policy',original.id,'success',policy);endWaiting(original.id);}}
    hub.db.prepare("UPDATE upstream SET status='active' WHERE id=?").run(original.id);audit('upstream.tools.auto_approve',original.id,'success','explicit_server_trust');
   })();return {approved,risk_counts:riskCounts};
  });
@@ -331,7 +331,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   if(chat!==chatWas){setChatConfirm(hub,u.id,chat);audit('upstream.chat_confirm',u.id,'success',chat?'on':'off');}
   // An approval was given for the old endpoint, account or command.
   if(rebound||allowedChanged)hub.db.prepare('DELETE FROM approval WHERE tool_id IN (SELECT id FROM tool WHERE upstream_id=?)').run(u.id);
-  audit('upstream.update',u.id);if(policy!==u.write_policy)audit('upstream.write_policy',u.id,'success',policy);if(allowedChanged&&(allowed as string[]).length)audit('upstream.private_exception',u.id,'success','exact_ip_allowlist');
+  audit('upstream.update',u.id);if(policy!==u.write_policy){audit('upstream.write_policy',u.id,'success',policy);endWaiting(u.id);}if(allowedChanged&&(allowed as string[]).length)audit('upstream.private_exception',u.id,'success','exact_ip_allowlist');
   return {upstream:publicUpstream(getUpstream(u.id),req)};
  });
  // The clients that can use this server and lack the owner's mark, plus those marked by an accept. A management client never appears.
@@ -341,7 +341,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   const rows=hub.db.prepare("SELECT DISTINCT c.id,c.name,c.kind,c.token_hash,c.management_scopes FROM client c JOIN profile_grant g ON g.profile_id=c.profile_id JOIN tool t ON t.id=g.tool_id WHERE t.upstream_id=? AND c.status='active' AND (c.expires_at IS NULL OR c.expires_at>?) ORDER BY c.name,c.id").all(u.id,Date.now()) as {id:string;name:string;kind:string;token_hash:string;management_scopes:string}[];
   // An accepted mark covers every server with the switch on that the client can use, now or later: these are named per row.
   const managementFull=managementBucketFull(hub);
-  const covered=hub.db.prepare("SELECT DISTINCT u.name FROM upstream u JOIN tool t ON t.upstream_id=u.id JOIN profile_grant g ON g.tool_id=t.id JOIN client c ON c.profile_id=g.profile_id WHERE c.id=? AND EXISTS(SELECT 1 FROM settings s WHERE s.key='chat_confirm:'||u.id AND s.value='true') ORDER BY u.name").pluck();
+  const covered=hub.db.prepare("SELECT DISTINCT u.name FROM upstream u JOIN tool t ON t.upstream_id=u.id JOIN profile_grant g ON g.tool_id=t.id JOIN client c ON c.profile_id=g.profile_id WHERE c.id=? AND u.write_policy<>'allow' AND EXISTS(SELECT 1 FROM settings s WHERE s.key='chat_confirm:'||u.id AND s.value='true') ORDER BY u.name").pluck();
   return {clients:rows.filter(c=>!JSON.parse(c.management_scopes).length).filter(c=>!ownerToken(hub,c.id,c.token_hash)||acceptedToken(hub,c.id,c.token_hash)).map(c=>({id:c.id,name:c.name,kind:c.kind,token_version:tokenVersion(c.token_hash),accepted:acceptedToken(hub,c.id,c.token_hash),origin:tokenOrigin(hub,c.id,c.token_hash,managementFull),servers:covered.all(c.id) as string[]}))};
  });
  app.delete('/api/v1/upstreams/:id',{preHandler:requireOwner},async req=>{
@@ -371,6 +371,14 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
  app.post('/api/v1/approvals',{preHandler:requireOwner},async req=>{ownerOnly(req);const b=body(req);if(typeof b.client_id!=='string'||typeof b.tool_id!=='string'||!b.arguments||typeof b.arguments!=='object'||Array.isArray(b.arguments))fail('invalid_approval');const tool=getTool(b.tool_id);const c=hub.db.prepare('SELECT * FROM client WHERE id=?').get(b.client_id) as ClientRow|undefined;if(!c)fail('invalid_client');const u=authorization(c,tool);if(!needsApproval(tool.risk,u))fail('approval_not_required');const schema=JSON.parse(tool.input_schema),validate=compileSchema(schema);if(!validate(b.arguments)){const given=b.arguments as Record<string,unknown>,missing=(Array.isArray(schema.required)?schema.required as string[]:[]).filter(name=>!Object.hasOwn(given,name));fail(missing.length?`Missing required arguments: ${missing.join(', ')}`.slice(0,500):`The arguments do not match the tool schema: ${(validate.errors??[]).slice(0,3).map(error=>`${error.instancePath||'/'} ${error.message}`).join('; ')}`.slice(0,500));}const ttl=Number(b.ttl_seconds??120);if(!Number.isInteger(ttl)||ttl<1||ttl>300)fail('invalid_approval_ttl');const id=randomUUID();hub.db.prepare('INSERT INTO approval VALUES(?,?,?,?,?,NULL)').run(id,c.id,tool.id,argumentHash(b.arguments),Date.now()+ttl*1000);pending.remove(requestKey(c.id,tool.id,argumentHash(b.arguments)));audit('approval.create',id);return {approval_id:id};});
 
  const pending=pendingApprovals(hub),questions=chatQuestions(hub);
+ // A write policy change ends what waited under the old policy: unused approvals, waiting requests, open chat questions
+ // and chat answers not yet sent. So an old approval or a cancelled question can never run the call later.
+ function endWaiting(upstreamId:string):void{
+  const ids=new Set(hub.db.prepare('SELECT id FROM tool WHERE upstream_id=?').pluck().all(upstreamId) as string[]);
+  for(const id of ids)hub.db.prepare('DELETE FROM approval WHERE tool_id=? AND used_at IS NULL').run(id);
+  pending.dropTools(ids);questions.dropTools(ids);
+  for(const [key,calls] of accepted)if(ids.has(key.split('\n')[1]??''))for(const call of calls)call.cancelled=true;
+ }
  const requestKey=(clientId:string,toolId:string,hash:string)=>[clientId,toolId,hash].join('\n');
  // What the owner is asked about. A request whose client, tool or server changed since is dropped, not approved.
  const stampOf=(client:ClientRow&{token_hash?:string},tool:ToolRow,u:Upstream)=>canonical([client.token_hash??null,client.profile_id,tool.fingerprint,tool.risk,u.url,u.connection_id,u.allowed_private_ips,u.launch??null]);

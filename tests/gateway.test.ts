@@ -383,3 +383,15 @@ test('a tool approval carrying a fingerprint other than the stored one is refuse
  await f.api('POST',`/api/v1/tools/${tool.id}/approve`,{risk:'read',enabled:true,fingerprint:tool.fingerprint});
  assert.equal(f.db.prepare('SELECT enabled FROM tool WHERE id=?').pluck().get(tool.id),1);
 });
+
+test('a bulk write policy change ends the waiting requests of the server, and the delete then runs directly',async t=>{
+ const f=await fixture(t);f.setAnnotations({});f.setToolName('deleteNote');const u=await f.add(),path=`/api/v1/upstreams/${u.id}/auto-approve-tools`;
+ await f.api('POST',path,{trust_server:true});
+ const tool=(await f.api('GET','/api/v1/tools')).tools.find((row:any)=>row.upstream_id===u.id);
+ f.db.prepare('INSERT INTO profile_grant VALUES(?,?,NULL,?)').run('profile',tool.id,'delete');
+ const c=await f.client(),call=()=>c.callTool({name:tool.gateway_name,arguments:{text:'x'}});
+ assert.equal(await codeOf(call()),'approval_required');assert.equal((await f.api('GET','/api/v1/approvals/pending')).requests.length,1);
+ await f.api('POST',path,{trust_server:true,allow_writes:true});
+ assert.equal((await f.api('GET','/api/v1/approvals/pending')).requests.length,0,'the waiting request goes with the switch');
+ assert.equal(await codeOf(call()),'success');assert.equal(f.getCalls(),1);
+});

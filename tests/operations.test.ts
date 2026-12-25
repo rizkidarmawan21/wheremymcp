@@ -241,10 +241,11 @@ test('restore reports the owner factors and provider credentials it puts back',a
   db.prepare('INSERT INTO recovery_code VALUES(?)').run('recovery-hash');
   const backup = await createEncryptedBackup(hub);
   const restored = await restoreBackup(join(dir,'backups',backup.name),key,join(dir,'restore-warnings'));
-  assert.equal(restored.warnings.length,3);
+  assert.equal(restored.warnings.length,4);
   assert.match(restored.warnings[0]!,/owner password and recovery codes/);
   assert.match(restored.warnings[1]!,/Two-step login is back on.*public mode.*private mode/);
   assert.match(restored.warnings[2]!,/Revoke any key or account/);
+  assert.match(restored.warnings[3]!,/back at approval for each write and delete call/);
   db.close();
 });
 test('restore still reads a format 1 backup written by an earlier release',async()=>{

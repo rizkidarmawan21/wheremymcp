@@ -122,9 +122,13 @@ export function ConnectionsPage() {
           submit="Save changes"
           fields={details(connection)}
           onSubmit={async (data) => {
-            await v1(`connections/${connection.id}`, "PATCH", values(connection.provider, data))
+            const { servers_reset_to_approve } = await v1<{ servers_reset_to_approve: string[] }>(`connections/${connection.id}`, "PATCH", values(connection.provider, data))
             close()
-            toast.success("Account saved.")
+            toast.success(
+              servers_reset_to_approve.length
+                ? `Account saved. ${servers_reset_to_approve.join(", ")} need approval again for each write and delete call.`
+                : "Account saved."
+            )
             await query.reload()
           }}
         />

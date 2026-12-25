@@ -79,12 +79,14 @@ function validateDatabase(path:string) {
   }catch(e){db.close();throw e;}
 }
 // Restore puts back the owner factors and provider credentials as they were at backup time; later changes are not undone.
-function restoreWarnings(db:ReturnType<typeof validateDatabase>):string[] {
+// `writePolicyReset` is the number of servers that were on allow, or undefined when the backup predates the column.
+function restoreWarnings(db:ReturnType<typeof validateDatabase>,writePolicyReset:number|undefined):string[] {
   const warnings:string[]=[];
   const owner=db.prepare('SELECT mfa_enabled FROM owner').get() as {mfa_enabled:number}|undefined;
   if(owner)warnings.push('The owner password and recovery codes are back at their backup values, including any used or replaced ones. Change the password before relying on this instance.');
   if(owner?.mfa_enabled)warnings.push('Two-step login is back on with the backup\'s authenticator. Turning it off is refused in public mode, so run the restored instance in private mode for that step, then set two-step login up again. Steps: docs/install/backup-restore.md.');
   if(db.prepare('SELECT count(*) FROM connection WHERE credential IS NOT NULL').pluck().get())warnings.push('Provider connections are back with the credentials stored in the backup. Revoke any key or account that was revoked after the backup, at the provider and in the dashboard, before use.');
+  if(writePolicyReset!==undefined)warnings.push(`Every server is back at approval for each write and delete call.${writePolicyReset?` ${writePolicyReset} server(s) that ran their tools directly are set to ask again: turn "Let write and delete tools run without asking" on under MCP servers if you want that back.`:''}`);
   return warnings;
 }
 // Writes the decrypted snapshot to output and returns its schema version. The snapshot is checked against the manifest digest.
@@ -134,7 +136,7 @@ export async function restoreBackup(file:string,key:Buffer,target:string,options
     const scratch=join(destination,`.restore-${randomUUID()}`);
     try {
       const schemaVersion=await decryptBackup(file,key,scratch);const db=validateDatabase(scratch);
-      let warnings:string[]=[];
+      let warnings:string[]=[];let writePolicyReset:number|undefined;
       try {db.transaction(()=>{
         if(options.invalidateSessions!==false){db.prepare('DELETE FROM session').run();db.prepare('DELETE FROM oauth_state').run();}
         if(schemaVersion>=7)db.prepare('DELETE FROM trusted_device').run();
@@ -144,7 +146,9 @@ export async function restoreBackup(file:string,key:Buffer,target:string,options
         for(const key of (db.prepare("SELECT key FROM settings WHERE key LIKE 'owner_token_accepted:%'").pluck().all() as string[]).filter(key=>key.startsWith('owner_token_accepted:')))
           db.prepare('DELETE FROM settings WHERE key IN (?,?)').run(key,'owner_token:'+key.slice('owner_token_accepted:'.length));
         if(options.invalidateClients){db.prepare("UPDATE client SET status='revoked'").run();if(schemaVersion>=3)db.prepare("UPDATE management_client SET status='revoked'").run();}
-      })();db.pragma('wal_checkpoint(TRUNCATE)');warnings=restoreWarnings(db);}finally{db.close();}
+        // A restored copy starts every server at approval, so a delete never runs directly without the owner's setting again.
+        if(schemaVersion>=5)writePolicyReset=db.prepare("UPDATE upstream SET write_policy='approve' WHERE write_policy<>'approve'").run().changes;
+      })();db.pragma('wal_checkpoint(TRUNCATE)');warnings=restoreWarnings(db,writePolicyReset);}finally{db.close();}
       const handle=await open(scratch,'r');try{await handle.sync();}finally{await handle.close();}
       await rename(scratch,join(destination,'hub.sqlite'));await syncDir(destination);
       return {target:destination,sessions_invalidated:options.invalidateSessions!==false,clients_invalidated:!!options.invalidateClients,warnings};

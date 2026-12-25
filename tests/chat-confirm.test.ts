@@ -437,3 +437,51 @@ test('full flow: an old token gets no dialog, the owner accepts, and the same to
  assert.deepEqual((f.hub.db.prepare("SELECT action FROM audit_event WHERE action LIKE 'client.chat_%' ORDER BY ts").all() as any[]).map(e=>e.action),['client.chat_accept','client.chat_undo']);
  assert.equal((await older.call(args)).code,'approval_required','back to the Approvals page');
 });
+
+test('a write policy change ends open questions, waiting requests and approvals: cancel or an old approval never runs the delete',async t=>{
+ const f=await fixture(t),a=await f.agent('one');await f.chat(true);
+ const open=await a.call(args);assert.equal(open.code,'ask');
+ await f.ok('PATCH',`/api/v1/upstreams/${f.server.id}`,{write_policy:'allow'});
+ assert.equal((await f.waiting()).length,0,'the waiting request goes with the switch');
+ await f.ok('PATCH',`/api/v1/upstreams/${f.server.id}`,{write_policy:'approve'});
+ assert.notEqual((await a.call(args,{state:open.state,answer:cancel})).code,'success','an open question from before the switch cannot run the call');
+ assert.equal(f.calls(),0);
+ // An approval given on the page is dropped by a switch, so it cannot run the call after the switch back.
+ const again=await a.call(args);assert.equal(again.code,'ask');
+ const [request]=await f.waiting();await f.ok('POST',`/api/v1/approvals/pending/${request.id}/approve`,{});
+ assert.equal(f.hub.db.prepare('SELECT count(*) FROM approval WHERE used_at IS NULL').pluck().get(),1);
+ await f.ok('PATCH',`/api/v1/upstreams/${f.server.id}`,{write_policy:'allow'});
+ await f.ok('PATCH',`/api/v1/upstreams/${f.server.id}`,{write_policy:'approve'});
+ assert.equal(f.hub.db.prepare('SELECT count(*) FROM approval WHERE used_at IS NULL').pluck().get(),0,'the unused approval is gone');
+ assert.notEqual((await a.call(args,{state:again.state,answer:accept})).code,'success');
+ assert.equal(f.calls(),0);
+});
+
+test('the covers list leaves out a server set to allow, where deletes need no confirmation',async t=>{
+ const f=await fixture(t),older=await withoutMark(f,'older');await f.chat(true);
+ await f.ok('POST',acceptPath(older.id),{token_version:(await offered(f)).find(c=>c.id===older.id)!.token_version});
+ const covers=async()=>((await f.ok('GET',`/api/v1/upstreams/${f.server.id}/chat-confirm-clients`)).clients as any[]).find(c=>c.id===older.id).servers;
+ assert.deepEqual(await covers(),[f.server.name]);
+ await f.ok('PATCH',`/api/v1/upstreams/${f.server.id}`,{write_policy:'allow'});
+ assert.deepEqual(await covers(),[]);
+});
+
+test('restore sets every server back to approval, says so, and leaves the running gateway alone',async t=>{
+ const f=await fixture(t);await f.ok('PATCH',`/api/v1/upstreams/${f.server.id}`,{write_policy:'allow'});
+ const backup=await createEncryptedBackup(f.hub),target=join(f.config.dataDir,'restored-policy');
+ const result=await restoreBackup(join(f.config.dataDir,'backups',backup.name),f.hub.key,target);
+ const restored=new Database(join(target,'hub.sqlite'),{readonly:true});
+ assert.equal(restored.prepare('SELECT write_policy FROM upstream').pluck().get(),'approve');restored.close();
+ assert.equal(f.hub.db.prepare('SELECT write_policy FROM upstream').pluck().get(),'allow');
+ assert.ok(result.warnings.some((w:string)=>/back at approval/.test(w)&&/^Every server.*1 server\(s\)/.test(w)),result.warnings.join('\n'));
+});
+
+test('a new secret or sign-in on an account sets its servers back to approval, audited',async t=>{
+ const f=await fixture(t);
+ f.hub.db.prepare("INSERT INTO connection(id,provider,alias,status,created_at) VALUES('conn','api_key','acct','active',0)").run();
+ f.hub.db.prepare("UPDATE upstream SET connection_id='conn',write_policy='allow' WHERE id=?").run(f.server.id);
+ assert.deepEqual(forgetConnectionApprovals(f.hub,'conn'),[f.server.name]);
+ assert.equal(f.hub.db.prepare('SELECT write_policy FROM upstream WHERE id=?').pluck().get(f.server.id),'approve');
+ assert.ok(f.hub.db.prepare("SELECT detail FROM audit_event WHERE action='upstream.write_policy' AND resource=?").all(f.server.id).length===1);
+ assert.deepEqual(forgetConnectionApprovals(f.hub,'conn'),[],'nothing left to reset');
+});

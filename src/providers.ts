@@ -174,8 +174,9 @@ export async function registerProviders(app:FastifyInstance,hub:Hub,guard:OwnerG
   if(body.secret){if(config.client_id)credential.client_secret=body.secret;else{credential.secret=body.secret;delete credential.expires_at;}}
   const scopes=body.scopes?JSON.stringify(body.scopes):row.scopes,identity=body.identity??row.identity;
   const status=bindingChanged?'not_configured':body.secret?(config.client_id?'not_configured':'connected'):(config.client_id&&!previous.client_id?'not_configured':row.status);
-  hub.db.transaction(()=>{hub.db.prepare('UPDATE connection SET alias=?,identity=?,scopes=?,config=?,credential=?,status=? WHERE id=?').run(body.alias||row.alias,identity,scopes,JSON.stringify(config),body.secret||bindingChanged?hub.seal(JSON.stringify(credential),`connection:${id}`):row.credential,status,id);hub.db.prepare('DELETE FROM oauth_state WHERE connection_id=?').run(id);if(body.secret||JSON.stringify(config)!==JSON.stringify(previous))forgetConnectionApprovals(hub,id);})();
-  if(body.secret&&!config.client_id)manager.ensureNative(id);hub.audit({principal:'owner',action:body.secret?'connection.rotate':'connection.update',resource:id});return {connection:publicConnection(requireConnection(hub,id))};
+  let reset:string[]=[];
+  hub.db.transaction(()=>{hub.db.prepare('UPDATE connection SET alias=?,identity=?,scopes=?,config=?,credential=?,status=? WHERE id=?').run(body.alias||row.alias,identity,scopes,JSON.stringify(config),body.secret||bindingChanged?hub.seal(JSON.stringify(credential),`connection:${id}`):row.credential,status,id);hub.db.prepare('DELETE FROM oauth_state WHERE connection_id=?').run(id);if(body.secret||JSON.stringify(config)!==JSON.stringify(previous))reset=forgetConnectionApprovals(hub,id);})();
+  if(body.secret&&!config.client_id)manager.ensureNative(id);hub.audit({principal:'owner',action:body.secret?'connection.rotate':'connection.update',resource:id});return {connection:publicConnection(requireConnection(hub,id)),servers_reset_to_approve:reset};
  });
  app.delete('/api/v1/connections/:id',route,async(request)=>{
   const id=z.string().uuid().parse((request.params as any).id);requireConnection(hub,id);

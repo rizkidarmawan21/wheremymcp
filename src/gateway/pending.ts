@@ -28,11 +28,16 @@ export class PendingApprovals{
 const stores=new WeakMap<object,PendingApprovals>();
 export function pendingApprovals(hub:object):PendingApprovals{let store=stores.get(hub);if(!store){store=new PendingApprovals();stores.set(hub,store);}return store;}
 /** For a replaced secret or a new sign-in: the same connection may now be another account. A token refresh does not call this. */
-export function forgetConnectionApprovals(hub:Hub,connectionId:string):void{
+// Returns the names of the servers that were on allow and are back at approve.
+export function forgetConnectionApprovals(hub:Hub,connectionId:string):string[]{
  const ids=hub.db.prepare('SELECT t.id FROM tool t JOIN upstream u ON u.id=t.upstream_id WHERE u.connection_id=?').pluck().all(connectionId) as string[];
  const remove=hub.db.prepare('DELETE FROM approval WHERE tool_id=? AND used_at IS NULL');for(const id of ids)remove.run(id);
  pendingApprovals(hub).dropTools(new Set(ids));
  for(const id of hub.db.prepare('SELECT id FROM upstream WHERE connection_id=?').pluck().all(connectionId) as string[])setChatConfirm(hub,id,false);
+ // A new secret or sign-in may be another account, so its servers start at approve again, as after a rebind.
+ const reset=hub.db.prepare("SELECT id,name FROM upstream WHERE connection_id=? AND write_policy='allow'").all(connectionId) as {id:string;name:string}[];
+ for(const server of reset){hub.db.prepare("UPDATE upstream SET write_policy='approve' WHERE id=?").run(server.id);hub.audit({principal:'owner',action:'upstream.write_policy',resource:server.id,detail:'approve'});}
+ return reset.map(server=>server.name);
 }
 
 // The owner must see what they approve, so only a single token that reads as a credential is ever hidden: no spaces, no
