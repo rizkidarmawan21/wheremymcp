@@ -485,6 +485,9 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
     const calls=accepted.get(key)??new Set();accepted.set(key,calls.add(mine));
     forget=()=>{calls.delete(mine);if(!calls.size)accepted.delete(key);};
    }
+   // Any chat answer other than accept never runs the call: not after the question was dropped, not under allow, not with an approval.
+   const answerAction=(chat.answer as {action?:unknown}|undefined)?.action;
+   if(replied&&!chatStamp&&answerAction!=='accept')throw needsApproval(row.risk,server)?blocked(c,row,server,args,incomingToken):new CallError('approval_required','The owner runs this server\'s tools directly, so a chat answer does not decide the call. Repeat the call.');
    if(needsApproval(row.risk,server)&&typeof approval!=='string'&&!chatStamp&&!approvedExists(c.id,row.id,hash)){
     const refusal=blocked(c,row,server,args,incomingToken);
     const question=inChat&&!replied&&chat.capable?ask(c,row,server,key):undefined;

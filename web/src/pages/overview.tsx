@@ -260,7 +260,7 @@ function Lists({ servers, events }: { servers: Server[]; events: AuditEvent[] })
               <TableRow>
                 <TableHead>Server</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead className="hidden sm:table-cell">Write tools</TableHead>
+                <TableHead className="hidden sm:table-cell">Write and delete</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>

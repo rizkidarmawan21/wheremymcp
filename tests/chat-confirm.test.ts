@@ -485,3 +485,15 @@ test('a new secret or sign-in on an account sets its servers back to approval, a
  assert.ok(f.hub.db.prepare("SELECT detail FROM audit_event WHERE action='upstream.write_policy' AND resource=?").all(f.server.id).length===1);
  assert.deepEqual(forgetConnectionApprovals(f.hub,'conn'),[],'nothing left to reset');
 });
+
+test('under allow, a chat decline or cancel never runs the call, whether or not its question still exists',async t=>{
+ const f=await fixture(t),a=await f.agent('one');await f.chat(true);
+ const open=await a.call(args);assert.equal(open.code,'ask');
+ await f.ok('PATCH',`/api/v1/upstreams/${f.server.id}`,{write_policy:'allow'});
+ for(const answer of [decline,cancel]){
+  assert.notEqual((await a.call(args,{state:open.state,answer})).code,'success','the question dropped by the switch');
+  assert.notEqual((await a.call(args,{state:'x.y',answer})).code,'success','no question at all');
+ }
+ assert.equal(f.calls(),0);
+ assert.equal((await a.call(args)).code,'success','without an answer the delete runs directly');assert.equal(f.calls(),1);
+});
