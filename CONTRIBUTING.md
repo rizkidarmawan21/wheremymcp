@@ -52,14 +52,21 @@ cat "$HUB_BOOTSTRAP_TOKEN_FILE"
 
 `init` creates the master key and the token, and the `cat` prints the token you enter when you claim the owner. Keep `.local/` out of commits.
 
-Then, in that same shell, run the gateway and the dashboard side by side:
+Start the gateway in the shell where you set the variables:
 
 ```sh
+# Terminal 1: the shell with the HUB_* variables
 HUB_ORIGIN=http://localhost:5173 npm run dev
+```
+
+Start the dashboard in a second terminal. It needs no variables:
+
+```sh
+# Terminal 2: any shell in the repository root
 npm run dev:web
 ```
 
-The Vite dev server reloads on every change and passes API calls to the gateway on port 8080. Open **http://localhost:5173** (the Vite port), not the gateway address. The gateway answers 403 to claim and login from that origin unless it is listed in `HUB_ORIGIN`, which is why the first command sets it. If the master key file does not exist yet, `npm run dev` fails with `ENOENT`. Run `init` first.
+The Vite dev server reloads on every change and passes API calls to the gateway on port 8080. Open **http://localhost:5173** (the Vite port), not the gateway address. The gateway answers 403 to claim and login from that origin unless it is listed in `HUB_ORIGIN`, which is why terminal 1 sets it. If the master key file does not exist yet, `npm run dev` fails with `ENOENT`. Run `init` first.
 
 The [source install steps](docs/install/README.md#source-install) describe the same variables for a production-style run.
 
