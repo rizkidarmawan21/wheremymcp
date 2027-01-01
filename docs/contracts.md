@@ -108,7 +108,7 @@ Owner-session and CSRF protected token APIs:
 - `POST /api/v1/management/clients` accepts `{name,scopes,ttl_days?,password,totp?}` and returns `{client,token,endpoint,config}` once; expiry defaults to 30 days, maximum 365.
 - `POST /api/v1/management/clients/:id/rotate` accepts `{password,totp?}` and returns `{token,endpoint,config}` once. Revoked/expired clients cannot rotate.
 - `POST /api/v1/management/clients/:id/revoke` revokes immediately.
-- `POST /api/v1/management/approvals/:id/approve` and `/reject` decide a waiting management call (owner session only). `GET /api/v1/approvals/pending` lists them under `management`: operation, target name, requester, status.
+- `POST /api/v1/management/approvals/:id/approve` and `/reject` decide a waiting management call (owner session only). `GET /api/v1/approvals/pending` lists them under `management`: operation, target, target_id, requester, status, details (resolved label/value rows), changed and current_details when the target changed. `POST .../reject` withdraws an approved request too (`withdrawn`); approve returns 409 for a changed target.
 
 Issuance/rotation require owner step-up and are rate limited to 8 requests/minute. No management MCP tool exposes these owner-token APIs.
 
