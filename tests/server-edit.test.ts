@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {editEffect, grantCoverage} from '../web/src/lib/server-edit.js';
+import {accessPlan, editEffect, grantCoverage, sendsWritePolicy} from '../web/src/lib/server-edit.js';
 
 const remote = {id: 's1', name: 'Remote', url: 'https://mcp.example.test/mcp', connection_id: 'acc1', status: 'active', allowed_private_ips: [], timeout_ms: 15000, created_at: 1, write_policy: 'allow' as const, chat_confirm: false};
 const command = {...remote, url: 'stdio://s2', connection_id: null, launch: {command: 'npx', args: ['-y', 'pkg'], env: ['TOKEN']}};
@@ -8,24 +8,24 @@ const remoteValues = {url: remote.url, connection_id: 'acc1', allowed_private_ip
 const tool = (id: string, risk: 'read' | 'write' | 'delete' | 'unreviewed', connection_id: string | null = null) => ({id, risk, connection_id, upstream_id: 's1'}) as any;
 
 test('an unchanged remote edit neither pauses nor resets write approval', () => {
-  assert.deepEqual(editEffect(remote, remoteValues), {pauses: false, resetsWrites: false});
+  assert.deepEqual(editEffect(remote, remoteValues), {pauses: false, resetsWrites: false, clearsChat: false});
 });
 
 test('a new URL or account pauses, and resets only a server that runs writes directly', () => {
-  assert.deepEqual(editEffect(remote, {...remoteValues, url: 'https://other.example.test/mcp'}), {pauses: true, resetsWrites: true});
-  assert.deepEqual(editEffect(remote, {...remoteValues, connection_id: ''}), {pauses: true, resetsWrites: true});
+  assert.deepEqual(editEffect(remote, {...remoteValues, url: 'https://other.example.test/mcp'}), {pauses: true, resetsWrites: true, clearsChat: false});
+  assert.deepEqual(editEffect(remote, {...remoteValues, connection_id: ''}), {pauses: true, resetsWrites: true, clearsChat: false});
   const approve = {...remote, write_policy: 'approve' as const};
-  assert.deepEqual(editEffect(approve, {...remoteValues, url: 'https://other.example.test/mcp'}), {pauses: true, resetsWrites: false});
+  assert.deepEqual(editEffect(approve, {...remoteValues, url: 'https://other.example.test/mcp'}), {pauses: true, resetsWrites: false, clearsChat: false});
 });
 
 test('a new private address pauses but keeps the write policy, as the gateway does', () => {
-  assert.deepEqual(editEffect(remote, {...remoteValues, allowed_private_ips: '127.0.0.1'}), {pauses: true, resetsWrites: false});
+  assert.deepEqual(editEffect(remote, {...remoteValues, allowed_private_ips: '127.0.0.1'}), {pauses: true, resetsWrites: false, clearsChat: false});
 });
 
 test('a command server ignores URL and account fields that a JSON draft can add', () => {
   const draft = {url: '', connection_id: '', command: 'npx', args: '-y\npkg', env: 'TOKEN'};
-  assert.deepEqual(editEffect(command, draft), {pauses: false, resetsWrites: false});
-  assert.deepEqual(editEffect(command, {...draft, command: 'node'}), {pauses: true, resetsWrites: true});
+  assert.deepEqual(editEffect(command, draft), {pauses: false, resetsWrites: false, clearsChat: false});
+  assert.deepEqual(editEffect(command, {...draft, command: 'node'}), {pauses: true, resetsWrites: true, clearsChat: false});
 });
 
 test('grant coverage counts only grants that still match the tool', () => {
@@ -37,4 +37,35 @@ test('grant coverage counts only grants that still match the tool', () => {
   ];
   assert.deepEqual(grantCoverage(tools, grants), {granted: 2, total: 3});
   assert.deepEqual(grantCoverage([tool('u', 'unreviewed')], [{tool_id: 'u', connection_id: null, action_class: 'read'}]), {granted: 0, total: 1});
+});
+
+test('a pause also turns off Confirm deletes in chat when the server had it on', () => {
+  const chat = {...remote, chat_confirm: true};
+  assert.deepEqual(editEffect(chat, {...remoteValues, connection_id: ''}), {pauses: true, resetsWrites: true, clearsChat: true});
+  assert.deepEqual(editEffect(chat, {...remoteValues, allowed_private_ips: '127.0.0.1'}), {pauses: true, resetsWrites: false, clearsChat: true});
+  assert.equal(editEffect(chat, remoteValues).clearsChat, false);
+});
+
+test('the save sends write_policy only when the owner changed the switch or the save moved the server', () => {
+  assert.equal(sendsWritePolicy(remote, true, false), false, 'a stale form with allow must not restore or repeat a policy');
+  assert.equal(sendsWritePolicy(remote, false, false), true, 'turning the switch off is an owner change');
+  assert.equal(sendsWritePolicy(remote, true, true), true, 'a moved server sends the switch it shows');
+  assert.equal(sendsWritePolicy({...remote, write_policy: 'approve'}, false, false), false);
+});
+
+test('the enable dialog claims coverage only for complete, non-empty access', () => {
+  assert.deepEqual(accessPlan({kind: 'none'}), {show: false, on: false, hint: ''});
+  const failed = accessPlan({kind: 'failed'});
+  assert.equal(failed.show, true);
+  assert.equal(failed.on, false);
+  const none = accessPlan({kind: 'read', granted: 0, total: 0, empty: 1});
+  assert.equal(none.show, true, 'a server without tools still gets the switch');
+  assert.equal(none.on, false);
+  assert.match(none.hint, /No tools are listed yet/);
+  const complete = accessPlan({kind: 'read', granted: 3, total: 3, empty: 0});
+  assert.equal(complete.on, true);
+  assert.match(complete.hint, /listed now/);
+  assert.equal(accessPlan({kind: 'read', granted: 3, total: 3, empty: 1}).on, false, 'a server with no tools is never covered');
+  assert.equal(accessPlan({kind: 'read', granted: 1, total: 3, empty: 0}).on, false);
+  assert.equal(accessPlan({kind: 'read', granted: 0, total: 3, empty: 0}).show, true);
 });

@@ -4,7 +4,7 @@ import {readFile, readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {credential, pages, password, startDashboard, type PageName} from './fixtures/dashboard.js';
+import {credential, pages, password, ready, startDashboard, type PageName} from './fixtures/dashboard.js';
 
 const web = new URL('../web/src/', import.meta.url);
 
@@ -741,12 +741,14 @@ test('owner adds a command server from pasted JSON, switches modes without losin
 
 test('a paused server says so, an edit that ends direct runs shows it before saving, and Default access shows its real state', {timeout: 120_000}, async () => {
   const app = await startDashboard([{name: 'append', description: 'Append a reviewed note', inputSchema: {type: 'object', properties: {text: {type: 'string'}}, required: ['text'], additionalProperties: false}}]);
-  const {page, row, count, view, menu} = app;
+  const {page, hub, row, count, view, menu} = app;
   const dialog = page.getByRole('dialog');
   const button = (name: string) => dialog.getByRole('button', {name, exact: true});
   const closed = () => dialog.waitFor({state: 'hidden'});
   const writes = () => dialog.getByLabel('Let write and delete tools run without asking', {exact: true});
+  const grantSwitch = () => dialog.getByLabel('Give the Default profile access', {exact: true});
   const policy = () => row('SELECT write_policy,status FROM upstream WHERE name=?', 'Notes');
+  const account = () => dialog.getByLabel('Account', {exact: true});
   // Screenshots at a phone width are written only when WHEREMYMCP_UX3_SHOTS names a folder.
   const shots = process.env.WHEREMYMCP_UX3_SHOTS;
   const shot = async (name: string) => { if (shots) await page.screenshot({path: join(shots, `ux3-${name}.png`)}); };
@@ -765,30 +767,55 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
     await page.getByRole('button', {name: 'Add server'}).first().click();
     await dialog.getByLabel('Name', {exact: true}).fill('Notes');
     await dialog.getByLabel('MCP URL').fill(app.upstreamUrl);
-    await dialog.getByLabel('Account', {exact: true}).selectOption(connection.id);
+    await account().selectOption(connection.id);
     await dialog.getByLabel('Private IP addresses to allow').fill('127.0.0.1');
     await button('Add server').click();
     await closed();
     await page.getByText('Notes added with').waitFor();
+    const id = row('SELECT id FROM upstream WHERE name=?', 'Notes').id;
     assert.ok(count('SELECT count(*) FROM profile_grant') > 0, 'Adding with trust and the Default switch on gives the Default profile the tools');
-    // Default already reaches every tool: the dialog says so and offers no switch that would do nothing.
+
+    // Every tool is granted: the switch is on and the dialog says what that covers. Nothing is granted by saving untouched.
     await menu('Notes', 'Enable tools');
-    await dialog.getByText('The Default profile already has access to these tools.').waitFor();
-    assert.equal(await dialog.getByLabel('Give the Default profile access', {exact: true}).count(), 0);
+    await dialog.getByText(/has access to the 1 tool listed now/).waitFor();
+    assert.equal(await grantSwitch().isChecked(), true);
     await shot('3-default-access');
     await page.keyboard.press('Escape');
     await closed();
 
-    // Direct runs on, then an account change: the edit must say it turns them off, and the switch must show off before saving.
+    // Direct runs on.
     await menu('Notes', 'Edit');
     await writes().click();
     await button('Save changes').click();
     await closed();
     assert.equal(policy().write_policy, 'allow');
+
+    // Typing a change and reverting it leaves the switch on, nothing pauses, and saving keeps allow.
     await menu('Notes', 'Edit');
-    assert.equal(await writes().isChecked(), true);
-    await dialog.getByLabel('Account', {exact: true}).selectOption('');
-    await dialog.getByText('This edit turns off "Let write and delete tools run without asking"').waitFor();
+    await account().selectOption('');
+    await dialog.getByText('Saving pauses this server').waitFor();
+    await account().selectOption(connection.id);
+    assert.equal(await dialog.getByText('Saving pauses this server').count(), 0, 'A reverted edit pauses nothing');
+    assert.equal(await writes().isChecked(), true, 'A reverted edit keeps the switch on');
+    await button('Save changes').click();
+    await closed();
+    assert.deepEqual({...policy()}, {write_policy: 'allow', status: 'active'});
+
+    // A form opened before someone else removed allow does not restore it on an unrelated save.
+    await menu('Notes', 'Edit');
+    hub.db.prepare('UPDATE upstream SET write_policy=? WHERE id=?').run('approve', id);
+    await button('Save changes').click();
+    await closed();
+    assert.equal(policy().write_policy, 'approve', 'A stale form must not restore allow');
+    hub.db.prepare('UPDATE upstream SET write_policy=? WHERE id=?').run('allow', id);
+    // A hash change alone does not refetch the list, so the page is reloaded.
+    await page.reload();
+    await ready(page, 'servers');
+
+    // An account change pauses the server and resets direct runs; the form says so before the save.
+    await menu('Notes', 'Edit');
+    await account().selectOption('');
+    await dialog.getByText('This edit turns off "Let write and delete tools run without asking". After you enable its tools again, they need approval.').waitFor();
     await dialog.getByText('Saving pauses this server').waitFor();
     assert.equal(await writes().isChecked(), false, 'The switch must not look on while the save ends it off');
     await shot('2-edit-resets-writes');
@@ -802,13 +829,65 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
     assert.equal(await page.getByText('Needs approval', {exact: true}).count(), 0);
     await shot('1-paused-status');
 
-    // The account changed, so the grants made for the old account no longer match: the dialog offers the switch again, off.
+    // The account changed, so the grants made for the old account no longer match: the dialog offers the switch, off.
     const before = count('SELECT count(*) FROM profile_grant');
     await menu('Notes', 'Enable tools');
     await dialog.getByText('The Default profile has no access to these tools yet.').waitFor();
-    assert.equal(await dialog.getByLabel('Give the Default profile access', {exact: true}).isChecked(), false);
+    assert.equal(await grantSwitch().isChecked(), false);
     await page.keyboard.press('Escape');
     await closed();
     assert.equal(count('SELECT count(*) FROM profile_grant'), before, 'Closing the dialog changes no access');
+
+    // Confirm deletes in chat is on; an account change turns it off, and the form says so before the save.
+    hub.setSetting(`chat_confirm:${id}`, 'true');
+    await page.reload();
+    await ready(page, 'servers');
+    await menu('Notes', 'Edit');
+    await account().selectOption(connection.id);
+    await dialog.getByText('This edit also turns off Confirm deletes in chat').waitFor();
+    await button('Save changes').click();
+    await closed();
+    assert.notEqual(row('SELECT value FROM settings WHERE key=?', `chat_confirm:${id}`)?.value, 'true', 'The pause turns chat confirmation off');
+  } finally { await app.stop(); }
+});
+
+test('a server added without trust gets the Default switch, off, and enabling it with the switch on gives Default access', {timeout: 120_000}, async () => {
+  const app = await startDashboard([{name: 'append', description: 'Append a reviewed note', inputSchema: {type: 'object', properties: {text: {type: 'string'}}, required: ['text'], additionalProperties: false}}]);
+  const {page, row, count, view, menu} = app;
+  const dialog = page.getByRole('dialog');
+  const button = (name: string) => dialog.getByRole('button', {name, exact: true});
+  const closed = () => dialog.waitFor({state: 'hidden'});
+  const grantSwitch = () => dialog.getByLabel('Give the Default profile access', {exact: true});
+  try {
+    await app.claim();
+    await view('connections');
+    await page.getByRole('button', {name: 'Add account'}).first().click();
+    await dialog.getByLabel('Name', {exact: true}).fill('browser-account');
+    await dialog.getByLabel('Secret', {exact: true}).fill(credential);
+    await button('Add account').click();
+    await closed();
+    const connection = row('SELECT id FROM connection WHERE alias=?', 'browser-account');
+    await view('servers');
+    await page.getByRole('button', {name: 'Add server'}).first().click();
+    await dialog.getByLabel('Name', {exact: true}).fill('Later');
+    await dialog.getByLabel('MCP URL').fill(app.upstreamUrl);
+    await dialog.getByLabel('Account', {exact: true}).selectOption(connection.id);
+    await dialog.getByLabel('Private IP addresses to allow').fill('127.0.0.1');
+    await dialog.getByLabel('I trust this server: enable its tools now').click();
+    await button('Add server').click();
+    await closed();
+    await page.getByText('Later added. Enable its tools when you are ready.').waitFor();
+    assert.equal(count('SELECT count(*) FROM profile_grant'), 0, 'Without trust nothing is granted');
+
+    // The dialog reads the access first, then shows the switch off: the server has no access yet.
+    await menu('Later', 'Enable tools');
+    await grantSwitch().waitFor();
+    assert.equal(await grantSwitch().isChecked(), false);
+    await dialog.getByLabel('I trust this server', {exact: true}).click();
+    await grantSwitch().click();
+    await button('Enable tools').click();
+    await closed();
+    await page.getByText(/tools? enabled\./).waitFor();
+    assert.ok(count('SELECT count(*) FROM profile_grant') > 0, 'Turning the switch on grants the Default profile the enabled tools');
   } finally { await app.stop(); }
 });

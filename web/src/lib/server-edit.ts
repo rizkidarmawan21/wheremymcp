@@ -1,3 +1,4 @@
+import { plural } from "./format"
 import type { Grant, Server, Tool } from "./types"
 
 /** Command, arguments and variables as the edit form reads them. The password prompt and the reset follow this. */
@@ -15,7 +16,7 @@ const lines = (value: unknown) =>
 /**
  * What saving an edit does, as the gateway decides it (`rebound` and `allowedChanged` in src/gateway/index.ts).
  * A new URL, account or command pauses the server, and without an explicit write policy it goes back to approve.
- * A new private address pauses it and keeps the write policy.
+ * A new private address pauses it and keeps the write policy. Either pause also turns off Confirm deletes in chat.
  */
 export function editEffect(server: Server, values: Record<string, unknown>) {
   const url = !server.launch && "url" in values && String(values.url) !== server.url
@@ -23,12 +24,42 @@ export function editEffect(server: Server, values: Record<string, unknown>) {
   const command = launchChanged(server)(values)
   const allowed = !server.launch && "allowed_private_ips" in values && JSON.stringify(lines(values.allowed_private_ips)) !== JSON.stringify(server.allowed_private_ips)
   const rebound = url || account || command
-  return { pauses: rebound || allowed, resetsWrites: rebound && server.write_policy === "allow" }
+  const pauses = rebound || allowed
+  return { pauses, resetsWrites: rebound && server.write_policy === "allow", clearsChat: pauses && server.chat_confirm }
 }
 
-/** How many of the tools have a grant that still matches them (same action class and account), as the grant writes it. */
+/**
+ * Whether the save sends write_policy. A save that moves the server always sends it, so a reset is explicit. Otherwise
+ * it is sent only when the owner changed the switch from the value the form opened with, so a stale form cannot
+ * restore "allow" that someone else removed.
+ */
+export const sendsWritePolicy = (server: Server, allowWrites: boolean, moved: boolean) => moved || allowWrites !== (server.write_policy === "allow")
+
+/** How many tools have a grant that still matches them (same action class and account), as the grant writes it. */
 export function grantCoverage(tools: Tool[], grants: Grant[]) {
   const held = new Set(grants.map((grant) => `${grant.tool_id}|${grant.connection_id ?? ""}|${grant.action_class}`))
   const granted = tools.filter((tool) => held.has(`${tool.id}|${tool.connection_id ?? ""}|${tool.risk}`)).length
   return { granted, total: tools.length }
+}
+
+/** What the enable dialog read about the Default profile: no profile, a failed read, or the counts of the selected servers. */
+export type AccessRead = { kind: "none" } | { kind: "failed" } | { kind: "read"; granted: number; total: number; empty: number }
+
+/**
+ * Whether the enable dialog offers the Default-access switch, its starting value and its hint. Coverage is claimed only
+ * when every selected server has tools and all of them are granted. A failed read still shows the switch, off.
+ */
+export function accessPlan(read: AccessRead): { show: boolean; on: boolean; hint: string } {
+  if (read.kind === "none") return { show: false, on: false, hint: "" }
+  if (read.kind === "failed") return { show: true, on: false, hint: "Could not read the Default profile's access. Turn this on to give it access to these tools." }
+  const { granted, total, empty } = read
+  if (total === 0) return { show: true, on: false, hint: "No tools are listed yet. Turn this on to give the Default profile access to them once they are enabled." }
+  if (granted === total && empty === 0)
+    return { show: true, on: true, hint: `The Default profile has access to the ${plural(total, "tool")} listed now. Keep this on to include tools added later. Turning it off does not remove access.` }
+  if (granted === 0) return { show: true, on: false, hint: "The Default profile has no access to these tools yet. Turn this on to give it access." }
+  return {
+    show: true,
+    on: false,
+    hint: `The Default profile has access to ${granted} of ${plural(total, "tool")} listed now. Turn this on to give it the rest${empty ? " and the servers with no tools yet" : ""}.`,
+  }
 }
