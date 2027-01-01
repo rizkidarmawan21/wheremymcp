@@ -28,7 +28,8 @@ const states: Record<string, [Tone, string]> = {
 }
 export const ServerStatus = ({ status }: { status: string }) => {
   const [tone, label] = states[status] ?? ["neutral", status]
-  return <Status tone={tone}>{label}</Status>
+  // Below sm the words wrap, so a long status does not push the row's Actions button off the screen.
+  return <Status tone={tone} className="h-auto max-w-full py-0.5 whitespace-normal text-left sm:h-5.5 sm:py-0 sm:whitespace-nowrap">{label}</Status>
 }
 
 const writesField: FieldSpec = {
@@ -144,12 +145,23 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
   useEffect(() => {
     if (resets) setTouched(false)
   }, [resets])
-  const formValues = resets && !touched ? { ...shownValues, allow_writes: false } : shownValues
+  // The same for Confirm deletes in chat: a save that turns it off shows it off until the owner turns it on in this edit.
+  const clearsChat = !!effect?.clearsChat
+  const [chatTouched, setChatTouched] = useState(false)
+  useEffect(() => {
+    if (clearsChat) setChatTouched(false)
+  }, [clearsChat])
+  const formValues = {
+    ...shownValues,
+    ...(resets && !touched ? { allow_writes: false } : {}),
+    ...(clearsChat && !chatTouched ? { chat_confirm: false } : {}),
+  }
   const notes = [
     ...(mode === "json" && parsed?.ok && parsed.ignored.length ? [`Ignored: ${parsed.ignored.join(", ")}. They are not sent.`] : []),
     ...(mode === "json" && parsed?.ok && parsed.removed.length ? [`Saved variables left out are removed: ${parsed.removed.join(", ")}.`] : []),
     ...(stdio && credentialArgs(args).length ? [`Argument ${credentialArgs(args).join(", ")} looks like a credential. Put it in Environment variables instead, so it stays out of the command line.`] : []),
-    ...(effect?.pauses ? ["Saving pauses this server. Enable its tools again after saving."] : []),
+    // A disabled server stays disabled through a save: only its owner enables it again.
+    ...(effect?.pauses && server?.status !== "disabled" ? ["Saving pauses this server. Enable its tools again after saving."] : []),
     ...(resets
       ? [
           formValues.allow_writes
@@ -236,6 +248,7 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
         values={formValues}
         onChange={(name, value) => {
           if (name === "allow_writes") setTouched(true)
+          if (name === "chat_confirm") setChatTouched(true)
           setValues((previous) => ({ ...previous, [name]: value }))
         }}
         onSubmit={submitForm}
@@ -446,7 +459,7 @@ export function ServersPage() {
               ...(chat_confirm === server.chat_confirm ? {} : { chat_confirm }),
             })
             close()
-            const paused = moved || ("allowed_private_ips" in data && JSON.stringify(data.allowed_private_ips) !== JSON.stringify(server.allowed_private_ips))
+            const paused = server.status !== "disabled" && (moved || ("allowed_private_ips" in data && JSON.stringify(data.allowed_private_ips) !== JSON.stringify(server.allowed_private_ips)))
             const reset = server.write_policy === "allow" && upstream.write_policy === "approve"
             toast.success(paused ? `Server saved. It is paused until you use "Enable tools".${reset ? " Write and delete tools need approval again." : ""}${chat_confirm && !upstream.chat_confirm ? " Confirm deletes in chat is off again." : ""}` : "Server saved.")
             await query.reload()

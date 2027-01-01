@@ -833,6 +833,23 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
     await page.getByText('Paused, enable its tools', {exact: true}).waitFor();
     assert.equal(await page.getByText('Needs approval', {exact: true}).count(), 0);
     await shot('1-paused-status');
+    // At phone widths the status wraps, and the row's Actions button stays on screen.
+    const onScreen = async (name: string) => {
+      const box = await page.getByRole('button', {name, exact: true}).boundingBox();
+      assert.ok(box && box.x >= 0 && box.x + box.width <= (page.viewportSize()?.width ?? 0), `${name} must stay on screen`);
+    };
+    await onScreen('Actions for Notes');
+    await page.setViewportSize({width: 360, height: 800});
+    await onScreen('Actions for Notes');
+    await page.getByText('Paused, enable its tools', {exact: true}).waitFor();
+    await shot('1b-paused-status-360');
+    await view('overview');
+    await page.getByText('Paused, enable its tools', {exact: true}).waitFor();
+    await app.assertNoOverflow('overview at 360 px');
+    await page.getByText('Paused, enable its tools', {exact: true}).scrollIntoViewIfNeeded();
+    await shot('1c-overview-360');
+    await page.setViewportSize({width: 390, height: 844});
+    await view('servers');
 
     // The account changed, so the grants made for the old account no longer match: the dialog offers the switch, off.
     const before = count('SELECT count(*) FROM profile_grant');
@@ -848,11 +865,25 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
     await page.reload();
     await ready(page, 'servers');
     await menu('Notes', 'Edit');
+    const chat = () => dialog.getByLabel('Confirm deletes in chat', {exact: true});
+    assert.equal(await chat().isChecked(), true);
     await account().selectOption(connection.id);
     await dialog.getByText('This edit also turns off Confirm deletes in chat, so deletes wait on the Approvals page until it is turned on again.').waitFor();
+    assert.equal(await chat().isChecked(), false, 'The chat switch must not look on while the save turns it off');
     await button('Save changes').click();
     await closed();
     assert.notEqual(row('SELECT value FROM settings WHERE key=?', `chat_confirm:${id}`)?.value, 'true', 'The pause turns chat confirmation off');
+
+    // A disabled server stays disabled through a save, so the form does not say that saving pauses it.
+    hub.db.prepare("UPDATE upstream SET status='disabled' WHERE id=?").run(id);
+    await page.reload();
+    await ready(page, 'servers');
+    await menu('Notes', 'Edit');
+    await account().selectOption('');
+    assert.equal(await dialog.getByText('Saving pauses this server').count(), 0, 'A disabled server is not paused by a save');
+    await button('Save changes').click();
+    await closed();
+    assert.equal(policy().status, 'disabled');
   } finally { await app.stop(); }
 });
 
