@@ -39,7 +39,7 @@ Optional dashboard screenshots: `HUB_CAPTURE_DASHBOARD=true npm test` saves them
 
 ## Work on the dashboard
 
-Run `npm run dev` and `npm run dev:web` side by side. The second one reloads on every change and passes API calls to port 8080.
+Run `npm run dev` and `npm run dev:web` side by side. The second one reloads on every change and passes API calls to port 8080. Open **http://localhost:5173** (the Vite port), not the gateway address. The gateway answers 403 to claim and login from that origin unless it is listed in `HUB_ORIGIN`, so start `npm run dev` with `HUB_ORIGIN=http://localhost:5173` and the data and key variables from the source install steps.
 
 To run the app from source, set the data directory and the master key path first. The [source install steps](docs/install/README.md#source-install) show the variables.
 

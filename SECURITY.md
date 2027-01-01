@@ -1,6 +1,6 @@
 # Security policy
 
-This checkout is a development candidate. No externally reviewed stable release or support SLA exists yet. Use the newest reviewed candidate, read the known limitations, and validate recovery before public exposure.
+This checkout is a development release. No externally reviewed stable release or support SLA exists yet. Use the newest reviewed release, read the known limitations, and validate recovery before public exposure.
 
 ## Private vulnerability reports
 
@@ -8,7 +8,7 @@ Use **Security → Advisories → Report a vulnerability** on the repository. Pr
 
 If private reporting stops working, do not open a public issue containing an exploit or secrets. Contact the repository owner through an already established private channel and ask for a secure reporting path. No unverified email address or invented disclosure service is provided.
 
-The maintainer should acknowledge privately, reproduce on an identified revision, assess impact, patch and add a regression test, prepare an advisory with affected/fixed versions, and coordinate publication. Response/patch timings are not promised until maintainers establish a support policy. Urgent fixes must use the same checks, signed candidate/release process and restore-safe migration review as ordinary releases; no unattended update bypass exists.
+The maintainer should acknowledge privately, reproduce on an identified revision, assess impact, patch and add a regression test, prepare an advisory with affected/fixed versions, and coordinate publication. Response/patch timings are not promised until maintainers establish a support policy. Urgent fixes must use the same checks, signed release process and restore-safe migration review as ordinary releases; no unattended update bypass exists.
 
 ## Security boundaries
 

@@ -27,7 +27,7 @@ bearer_token_env_var = "WHEREMYMCP_TOKEN"
 
 Set `WHEREMYMCP_TOKEN` in the environment used to launch the client, using the token shown at creation or rotation. A desktop app does not see a variable exported in another terminal, so start it from an environment that has the variable. Keep the credential out of committed configuration files.
 
-The dashboard shows the command for your gateway address, and also has commands for Gemini CLI, Hermes, OpenCode and Pi. Cursor has no command for adding a server, so it uses a configuration file. The dashboard also generates configurations for Claude Code, Cursor, Gemini, Hermes, OpenCode and Pi, plus transport guidance for other clients.
+The dashboard shows the command for your gateway address, and also has commands for Gemini CLI, Hermes, OpenCode and Pi. Cursor has no command for adding a server, so it uses a configuration file. Transport guidance for other clients is in the dashboard too.
 
 Installed client versions still need their own compatibility check. A generated command or configuration alone does not prove interoperability. The [compatibility report](compatibility/gateway.md) records the official SDK transports exercised locally.
 

@@ -66,12 +66,14 @@ flowchart LR
 git clone https://github.com/rizkidarmawan21/wheremymcp.git
 cd wheremymcp
 docker compose build init
-docker compose up -d
+docker compose up -d --wait
 docker compose ps
 curl --fail http://127.0.0.1:8080/health/ready
 ```
 
-The `init` service builds the shared image and prepares persistent state and secret volumes. The `hub` service starts after initialization. Port 8080 binds to `127.0.0.1` by default.
+The `init` service builds the shared image and prepares persistent state and secret volumes. The `hub` service starts after initialization. `--wait` returns when the hub passes the health check that the image defines. Port 8080 binds to `127.0.0.1` by default.
+
+To use another port, set `HUB_PORT` on every `docker compose` command, for example `HUB_PORT=9090 docker compose up -d --wait`, or put `HUB_PORT=9090` in a `.env` file next to `compose.yaml`. Then use that port in every URL in this guide, including the health check. The default `HUB_ORIGIN` follows the port.
 
 ### 2. Claim the owner account
 
@@ -168,4 +170,4 @@ WhereMyMCP uses TypeScript, Fastify, SQLite WAL and an owner dashboard built wit
 
 ## License
 
-Licensed under the [MIT License](LICENSE), copyright 2026 Rizki Darmawan. Package metadata retains `private: true` to prevent accidental npm publication. The setup instructions build from source and do not assume a published image or package.
+Licensed under the [MIT License](LICENSE), copyright 2026 Rizki Darmawan. The setup instructions build from source and do not assume a published image or package.
