@@ -4,10 +4,9 @@ This checkout is a development candidate. No externally reviewed stable release 
 
 ## Private vulnerability reports
 
-Use the repository's **Security → Advisories → Report a vulnerability** private reporting feature when the repository owner enables it. Include affected source revision, reproduction steps, expected/actual behavior and redacted logs. Do not include live credentials, client tokens, recovery codes, key files or customer content.
+Use **Security → Advisories → Report a vulnerability** on the repository. Private vulnerability reporting is enabled. Include affected source revision, reproduction steps, expected/actual behavior and redacted logs. Do not include live credentials, client tokens, recovery codes, key files or customer content.
 
-If private reporting is unavailable, do not open a public issue containing an exploit or secrets. Contact the repository owner through an already established private channel and ask for a secure reporting path. No unverified email address or invented disclosure service is provided. Enabling a documented private reporting channel is a public-release prerequisite.
-
+If private reporting stops working, do not open a public issue containing an exploit or secrets. Contact the repository owner through an already established private channel and ask for a secure reporting path. No unverified email address or invented disclosure service is provided.
 The maintainer should acknowledge privately, reproduce on an identified revision, assess impact, patch and add a regression test, prepare an advisory with affected/fixed versions, and coordinate publication. Response/patch timings are not promised until maintainers establish a support policy. Urgent fixes must use the same checks, signed candidate/release process and restore-safe migration review as ordinary releases; no unattended update bypass exists.
 
 ## Security boundaries

@@ -103,6 +103,17 @@ A custom profile can be deleted. If clients use it, the confirmation requires a 
 
 A tool that changes after it was enabled is paused until the owner enables the current version.
 
+## Large servers
+
+A server may offer at most 256 tools. When a refresh finds more, the server is refused with a message that names the limit. Reduce its toolset, then choose **Refresh tool list** from the server's menu. Many servers let you limit what they expose through their own settings, often environment variables. For a stdio server, set them as `NAME=value` lines in the command form, then choose **Enable tools**. Check that server's documentation for its variable names; WhereMyMCP does not read them.
+
+Changing a server pauses it until you choose **Enable tools** again:
+
+- A new command, argument or variable for a stdio server needs the owner password. The write policy goes back to approve.
+- A new URL, account or private address pauses the server. Changing the URL or account also resets the write policy to approve.
+
+Tools that a refresh finds for the first time are stored disabled and unreviewed. Enable them after you check their classification under **Tools**.
+
 ## Discovery errors
 
 Missing, expired or rejected account authentication returns the controlled `upstream_auth_required` code with instructions to update the account. HTTP 401/403 from a remote MCP server receives the same classification. Other discovery failures explain endpoint, availability and schema checks without disclosing upstream exception text. Unexpected server errors remain generic.

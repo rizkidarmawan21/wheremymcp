@@ -34,6 +34,22 @@ Then read the new token using the command above. A claimed installation rejects 
 
 The init service refuses a running instance. Before rebuilding or recreating an existing stack, stop `hub` first. This protects offline maintenance from a competing process.
 
+### Updating a Docker instance
+
+Check out the revision you intend to run and retain a backup plus the external master key. Then:
+
+```sh
+docker compose build init
+docker compose up -d --no-deps --wait --wait-timeout 30 hub
+curl --fail http://127.0.0.1:8080/health/ready
+```
+
+Both services use the image built by `init`. `--no-deps` replaces the application without rerunning initialization against an active database. Named volumes retain state and secrets.
+
+`docker compose down` retains named volumes. Adding `-v` deletes them, including the database and master key.
+
+Existing installations created under the former UnifyMCP name must retain their Compose project and volumes. See [rename compatibility](../rename-compatibility.md) before changing deployment identifiers. Existing client tokens and encrypted backups remain supported.
+
 ## Source install
 
 Use Node.js 22.19.0+, npm, and a native-build toolchain when needed. Keep key files outside the state directory:
