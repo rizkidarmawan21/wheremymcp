@@ -775,10 +775,10 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
     const id = row('SELECT id FROM upstream WHERE name=?', 'Notes').id;
     assert.ok(count('SELECT count(*) FROM profile_grant') > 0, 'Adding with trust and the Default switch on gives the Default profile the tools');
 
-    // Every tool is granted: the switch is on and the dialog says what that covers. Nothing is granted by saving untouched.
+    // Every tool is granted: the switch is off and the dialog says what that covers. Nothing is granted by saving untouched.
     await menu('Notes', 'Enable tools');
     await dialog.getByText(/already has access to the 1 tool listed now/).waitFor();
-    await dialog.getByText('While this is off, it keeps that access.').waitFor();
+    await dialog.getByText('While this is off, tools that keep their read, write or delete class stay accessible.').waitFor();
     assert.equal(await grantSwitch().isChecked(), false, 'The switch starts off; only the owner grants');
     await shot('3-default-access');
     await page.keyboard.press('Escape');

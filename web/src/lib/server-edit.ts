@@ -56,9 +56,9 @@ export function accessPlan(read: AccessRead): { show: boolean; hint: string } {
   const { granted, total, empty } = read
   const sentences: string[] = []
   if (total === 0) sentences.push("No tools are listed yet.", adds)
-  else if (granted === total) sentences.push(`The Default profile already has access to the ${plural(total, "tool")} listed now.`, "While this is off, it keeps that access.", adds)
+  else if (granted === total) sentences.push(`The Default profile already has access to the ${plural(total, "tool")} listed now.`, "While this is off, tools that keep their read, write or delete class stay accessible.", adds)
   else if (granted === 0) sentences.push("The Default profile has no access to these tools yet.", adds)
-  else sentences.push(`The Default profile has access to ${granted} of ${plural(total, "tool")} listed now.`, "While this is off, it keeps that access.", adds)
+  else sentences.push(`The Default profile has access to ${granted} of ${plural(total, "tool")} listed now.`, "While this is off, tools that keep their read, write or delete class stay accessible.", adds)
   // A server without tools is named on its own sentence: its tools are not covered by the listed ones.
   if (total > 0 && empty > 0) sentences.push(`${empty} selected ${empty === 1 ? "server has" : "servers have"} no tools listed yet.`)
   return { show: true, hint: sentences.join(" ") }

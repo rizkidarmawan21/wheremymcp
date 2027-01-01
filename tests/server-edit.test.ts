@@ -65,14 +65,14 @@ test('the enable dialog always starts the switch off and says what turning it on
   assert.match(none.hint, /adds or reclassifies/);
   const complete = accessPlan({kind: 'read', granted: 3, total: 3, empty: 0});
   assert.match(complete.hint, /already has access to the 3 tools listed now/);
-  assert.match(complete.hint, /While this is off, it keeps that access/, 'complete access is kept while the switch is off');
+  assert.match(complete.hint, /While this is off, tools that keep their read, write or delete class stay accessible/, 'complete access is kept while the switch is off');
   assert.doesNotMatch(complete.hint, /added later|include/, 'the claim covers this read only');
   const none3 = accessPlan({kind: 'read', granted: 0, total: 3, empty: 0});
   assert.equal(none3.show, true);
   assert.doesNotMatch(none3.hint, /While this is off/, 'nothing granted yet, so nothing is kept');
   const partial = accessPlan({kind: 'read', granted: 1, total: 3, empty: 0});
   assert.match(partial.hint, /access to 1 of 3 tools listed now/);
-  assert.match(partial.hint, /While this is off, it keeps that access/);
+  assert.match(partial.hint, /While this is off, tools that keep their read, write or delete class stay accessible/);
 });
 
 test('a server without tools gets its own sentence, never the "of" count or "the rest"', () => {
