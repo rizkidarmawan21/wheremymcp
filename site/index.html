@@ -111,18 +111,18 @@
 </div></section>
 
 <section class="sec set" id="setup"><div class="in g2">
- <div><h2>Set it up on your machine</h2><p>You need Docker with Docker Compose. Port 8080 opens on your own machine only.</p></div>
+ <div><h2>Set it up on your machine</h2><p>You need Git and Docker with Docker Compose v2. Port 8080 opens on your own machine only.</p></div>
  <ol class="steps">
   <li><h3>1. Build and start</h3><p>The first build also prepares the storage for your data and secrets.</p>
-   <div class="code"><pre tabindex="0">git clone https://github.com/rizkidarmawan21/wheremymcp
+   <div class="code"><pre tabindex="0">git clone https://github.com/rizkidarmawan21/wheremymcp.git
 cd wheremymcp
 docker compose build init
-docker compose up -d</pre></div></li>
+docker compose up -d --wait</pre></div></li>
   <li><h3>2. Claim the owner account</h3><p>Print the one-time setup token, then open <code>http://127.0.0.1:8080</code> and enter it within 30 minutes.</p>
    <div class="code"><pre tabindex="0">docker compose exec hub cat /secrets/bootstrap.token</pre></div></li>
   <li><h3>3. Connect an agent</h3><p>Add a server, then choose Connect an agent under Agent clients and save its token. The first line below waits for you to paste it.</p>
    <div class="tabs" id="tabs" role="group" aria-label="Agent"></div><div class="code"><pre tabindex="0" id="cmd"></pre></div>
-   <p style="margin:12px 0 0">For bash or zsh. The dashboard also writes the setup for Gemini CLI, Cursor, Hermes, OpenCode and Pi.</p></li>
+   <p style="margin:12px 0 0">For bash or zsh. The dashboard also writes the setup for Gemini CLI, Cursor, Hermes, OpenCode and Pi. See <a href="https://github.com/rizkidarmawan21/wheremymcp/blob/main/docs/connect-agents.md">how to connect an agent</a>.</p></li>
  </ol>
 </div></section>
 
@@ -132,6 +132,7 @@ docker compose up -d</pre></div></li>
   <div><dt>One owner, one replica</dt><dd>There are no teams and no hosted version.</dd></div>
   <div><dt>No sandbox for local commands</dt><dd>They run with the same rights as the gateway.</dd></div>
   <div><dt>Tools only</dt><dd>MCP resources, prompts and the older HTTP+SSE transport are not supported.</dd></div>
+  <div><dt>256 tools per server</dt><dd>A server that offers more is refused, so reduce its toolset first.</dd></div>
   <div><dt>Going public takes more work</dt><dd>Set up HTTPS and two-step login first, with the <a href="https://github.com/rizkidarmawan21/wheremymcp/blob/main/docs/security/public-deployment.md">public deployment guide</a>.</dd></div>
  </dl>
 </div></section>
@@ -141,7 +142,7 @@ docker compose up -d</pre></div></li>
 </main>
 
 <footer><div class="in">
- <nav aria-label="Project"><a href="https://github.com/rizkidarmawan21/wheremymcp/blob/main/docs/install/README.md">Installation guide</a><a href="https://github.com/rizkidarmawan21/wheremymcp/blob/main/docs/integrations.md">Integrations</a><a href="https://github.com/rizkidarmawan21/wheremymcp/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/rizkidarmawan21/wheremymcp/blob/main/SECURITY.md">Report a vulnerability</a><span>MIT License, 2026 Rizki Darmawan</span></nav>
+ <nav aria-label="Project"><a href="https://github.com/rizkidarmawan21/wheremymcp/blob/main/docs/install/README.md">Installation guide</a><a href="https://github.com/rizkidarmawan21/wheremymcp/blob/main/docs/connect-agents.md">Connect an agent</a><a href="https://github.com/rizkidarmawan21/wheremymcp/blob/main/docs/integrations.md">Integrations</a><a href="https://github.com/rizkidarmawan21/wheremymcp/blob/main/docs/security/model.md">Security model</a><a href="https://github.com/rizkidarmawan21/wheremymcp/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/rizkidarmawan21/wheremymcp/blob/main/SECURITY.md">Report a vulnerability</a><span>MIT License, 2026 Rizki Darmawan</span></nav>
 </div></footer>
 <script src="app.js"></script>
 </body>
