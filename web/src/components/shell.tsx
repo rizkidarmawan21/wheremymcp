@@ -112,7 +112,7 @@ export function useEmergencyStop() {
     confirm({
       title: enabled ? "Stop all tool calls?" : "Resume tool calls?",
       description: enabled
-        ? "Every agent loses access to provider tools at once, and pending approvals are removed. You can still use this dashboard."
+        ? "Every agent loses access to provider tools at once, and pending approvals are removed. Changes through management stop too; reads still work. You can still use this dashboard."
         : "Agents can call tools again under their current access.",
       action: enabled ? "Stop gateway" : "Resume gateway",
       destructive: enabled,

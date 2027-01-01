@@ -49,7 +49,8 @@ Database tables are defined in `src/core.ts`. All opaque IDs are UUID strings un
 - `POST /api/v1/profiles/:id/clone` body `{name,slug?}`.
 - `DELETE /api/v1/profiles/:id` accepts optional `{replacement_profile_id}`. Built-in default deletion is refused. Bound clients require an explicit different existing replacement; reassignment, pending-approval removal, profile/grant deletion and audit are atomic. Client tokens and revoked status are preserved; replacement grants are not changed.
 - `GET|POST /api/v1/clients`; POST `{name,kind,profile_id,ttl_days?,management_scopes?,password?,totp?}` returns `{client,token}` once. Nonempty management scopes require authenticated owner step-up before insertion. Public client metadata returns parsed management scopes, never token hashes.
-- `POST /api/v1/clients/:id/revoke`, `POST /api/v1/clients/:id/rotate` returns `{token}` once. Rotation of management-enabled clients requires owner step-up `{password,totp?}` and cannot be delegated through management tools. Issuance/rotation are limited to 8 requests/minute.
+- `POST /api/v1/clients/revoke-management-issued` with `{password,totp?,confirm:true}` (owner session, step-up) revokes active clients whose token a management client issued and returns `{revoked,unknown}`. Clients with no recorded issuer are counted in `unknown` and left active.
+- `POST /api/v1/clients/:id/revoke`, `POST /api/v1/clients/:id/rotate` returns `{token}` once. A delegated call to these, to `POST /api/v1/clients` and to `DELETE /api/v1/profiles/:id` or `DELETE /api/v1/upstreams/:id` is refused unless the owner approved that exact management call. Rotation of management-enabled clients requires owner step-up `{password,totp?}` and cannot be delegated through management tools. Issuance/rotation are limited to 8 requests/minute.
 - `GET /api/v1/clients/:id/config?kind=codex|claude|cursor|gemini|hermes|opencode|pi|other` returns `{snippet,path,instructions,command,noCommand}` with environment-variable token reference, never a stored secret. `command` is `{setToken,persist,run,runNote,check,checkNote,reload}` for bash or zsh, or `null` with the reason in `noCommand`.
 - `GET|POST /api/v1/connections`; POST `{provider,alias,secret?,identity?,scopes?,config?}`. Generic header credentials use provider `api_key` or `bearer`; config contains `header_name` only for API key, plus optional `allowed_origin`.
 - `PATCH /api/v1/connections/:id` body alias/secret update; `POST /api/v1/connections/:id/revoke`.
@@ -107,6 +108,7 @@ Owner-session and CSRF protected token APIs:
 - `POST /api/v1/management/clients` accepts `{name,scopes,ttl_days?,password,totp?}` and returns `{client,token,endpoint,config}` once; expiry defaults to 30 days, maximum 365.
 - `POST /api/v1/management/clients/:id/rotate` accepts `{password,totp?}` and returns `{token,endpoint,config}` once. Revoked/expired clients cannot rotate.
 - `POST /api/v1/management/clients/:id/revoke` revokes immediately.
+- `POST /api/v1/management/approvals/:id/approve` and `/reject` decide a waiting management call (owner session only). `GET /api/v1/approvals/pending` lists them under `management`: operation, target name, requester, status.
 
 Issuance/rotation require owner step-up and are rate limited to 8 requests/minute. No management MCP tool exposes these owner-token APIs.
 
