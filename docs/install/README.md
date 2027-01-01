@@ -7,7 +7,7 @@ Run one process, one owner and one SQLite database per installation. Use a local
 From the app checkout:
 
 ```sh
-docker compose up --build -d
+docker compose up --build -d --wait
 docker compose ps
 curl --fail http://127.0.0.1:8080/health/ready
 ```
@@ -34,6 +34,22 @@ Then read the new token using the command above. A claimed installation rejects 
 
 The init service refuses a running instance. Before rebuilding or recreating an existing stack, stop `hub` first. This protects offline maintenance from a competing process.
 
+### Updating a Docker instance
+
+Check out the revision you intend to run and retain a backup plus the external master key. Then:
+
+```sh
+docker compose build init
+docker compose up -d --no-deps --wait --wait-timeout 30 hub
+curl --fail http://127.0.0.1:8080/health/ready
+```
+
+Both services use the image built by `init`. `--no-deps` replaces the application without rerunning initialization against an active database. Named volumes retain state and secrets.
+
+`docker compose down` retains named volumes. Adding `-v` deletes them, including the database and master key.
+
+Existing installations created under the former UnifyMCP name must retain their Compose project and volumes. See [rename compatibility](../rename-compatibility.md) before changing deployment identifiers. Existing client tokens and encrypted backups remain supported.
+
 ## Source install
 
 Use Node.js 22.19.0+, npm, and a native-build toolchain when needed. Keep key files outside the state directory:
@@ -50,6 +66,14 @@ npm start
 ```
 
 Initialization creates a raw 32-byte key and a random token using exclusive mode-0600 file creation. Existing keys are preserved. Keep `.local/` outside version control; never include secret files in bug reports. For production, use a protected service environment and dedicated persistent directories rather than a checkout.
+
+Expired setup token from a source install: stop the running server first (the `npm start` process). A running server holds a lease, and `bootstrap-reset` fails with `Instance or maintenance lease is busy`. Then, in the shell that has the `HUB_*` variables above:
+
+```sh
+npm run cli -- bootstrap-reset
+cat "$HUB_BOOTSTRAP_TOKEN_FILE"
+npm start
+```
 
 Default bind is loopback. Relevant environment variables are `HUB_HOST`, `HUB_PORT`, `HUB_ORIGIN`, `HUB_DATA_DIR`, `HUB_MASTER_KEY_FILE`, `HUB_BOOTSTRAP_TOKEN_FILE`, `HUB_PUBLIC_MODE`, `HUB_PRIVATE_NETWORK` (allows a private IPv4 origin over HTTP inside an encrypted VPN, see [Coolify behind a VPN](coolify.md)) and comma-separated IPs in `HUB_TRUSTED_PROXIES`. `HUB_CONTAINER_MODE=true` permits container binding but does not enable public access or skip origin checks.
 
