@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { Hub, hashToken, httpError, SCHEMA_VERSION, type OwnerGuard } from './core.js';
-import {managementScopes,verifyOwnerStepUp,isDelegated,assertDelegation} from './management.js';
+import {managementScopes,verifyOwnerStepUp,isDelegated,assertDelegation,assertManagementApproved,clearManagementApprovals} from './management.js';
 import {clientKinds,clientConfig} from './clients.js';
 import {pendingApprovals} from './gateway/pending.js';
 import {acceptClientToken,acceptedToken,chatQuestions,markClientToken,ownerToken,tokenOrigin,tokenVersion,undoClientToken} from './gateway/chat-confirm.js';
@@ -47,6 +47,7 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
     })();hub.audit({principal:'owner',action:'profile.clone',resource:id});return reply.code(201).send({profile:hub.db.prepare('SELECT * FROM profile WHERE id=?').get(id)});
   });
   app.delete('/api/v1/profiles/:id',route,async(request)=>{
+    assertManagementApproved(request);
     const id=params(request),body=z.object({replacement_profile_id:idSchema.optional()}).strict().parse(request.body??{});
     hub.db.transaction(()=>{
       const profile=hub.db.prepare('SELECT is_default FROM profile WHERE id=?').get(id) as {is_default:number}|undefined;
@@ -66,14 +67,16 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
   });
   app.get('/api/v1/clients',route,async()=>({clients:hub.db.prepare(`SELECT ${clientColumns} FROM client ORDER BY created_at`).all().map(publicClient)}));
   app.post('/api/v1/clients',{...route,config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async(request,reply)=>{
+    assertManagementApproved(request);
     const body=z.object({name:z.string().trim().min(1).max(100),kind:z.enum(clientKinds),profile_id:idSchema,ttl_days:z.number().int().min(1).max(3650).optional(),management_scopes:managementScopes.default([]),password:z.string().max(1024).optional(),totp:z.string().max(10).optional()}).strict().parse(request.body);
     if(body.management_scopes.length)await verifyOwnerStepUp(hub,request,body);
     if(!hub.db.prepare('SELECT id FROM profile WHERE id=?').get(body.profile_id))throw httpError(400,'Profile not found');
     const id=randomUUID(),token=`umcp_${randomBytes(32).toString('base64url')}`;hub.db.prepare('INSERT INTO client(id,name,kind,profile_id,token_hash,status,expires_at,created_at,management_scopes) VALUES(?,?,?,?,?,?,?,?,?)').run(id,body.name,body.kind,body.profile_id,hashToken(token),'active',body.ttl_days?Date.now()+body.ttl_days*86400_000:null,Date.now(),JSON.stringify(body.management_scopes));markClientToken(hub,id,hashToken(token),!isDelegated(request));
     hub.audit({principal:'owner',action:'client.create',resource:id});return reply.code(201).send({client:publicClient(hub.db.prepare(`SELECT ${clientColumns} FROM client WHERE id=?`).get(id)),token});
   });
-  app.post('/api/v1/clients/:id/revoke',route,async(request)=>{const id=params(request);if(!hub.db.prepare("UPDATE client SET status='revoked' WHERE id=?").run(id).changes)throw httpError(404,'Client not found');hub.db.prepare('DELETE FROM approval WHERE client_id=?').run(id);hub.audit({principal:'owner',action:'client.revoke',resource:id});return {ok:true};});
+  app.post('/api/v1/clients/:id/revoke',route,async(request)=>{assertManagementApproved(request);const id=params(request);if(!hub.db.prepare("UPDATE client SET status='revoked' WHERE id=?").run(id).changes)throw httpError(404,'Client not found');hub.db.prepare('DELETE FROM approval WHERE client_id=?').run(id);hub.audit({principal:'owner',action:'client.revoke',resource:id});return {ok:true};});
   app.post('/api/v1/clients/:id/rotate',{...route,config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async(request)=>{
+    assertManagementApproved(request);
     const id=params(request),client=hub.db.prepare('SELECT expires_at,management_scopes,status FROM client WHERE id=?').get(id) as any;
     if(!client)throw httpError(404,'Client not found');if(client.expires_at!==null&&client.expires_at<=Date.now())throw httpError(409,'Expired client cannot be rotated. Create a new client with a new expiry period.');
     // A revoked client stays revoked for delegated managers; only the owner can reactivate it.
@@ -113,7 +116,7 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
     const kind=z.enum(clientKinds).parse((request.query as any).kind||client.kind);const url=`${hub.config.origin}/mcp`;
     return clientConfig(kind,url);
   });
-  app.post('/api/v1/emergency-stop',route,async(request)=>{const body=z.object({enabled:z.boolean()}).strict().parse(request.body);hub.setSetting('emergency_stop',String(body.enabled));if(body.enabled){hub.db.prepare('DELETE FROM approval').run();pendingApprovals(hub).clearWaiting();chatQuestions(hub).clear();}hub.audit({principal:'owner',action:'emergency_stop.update',detail:body.enabled?'enabled':'disabled'});return {enabled:body.enabled};});
+  app.post('/api/v1/emergency-stop',route,async(request)=>{const body=z.object({enabled:z.boolean()}).strict().parse(request.body);hub.setSetting('emergency_stop',String(body.enabled));if(body.enabled){hub.db.prepare('DELETE FROM approval').run();pendingApprovals(hub).clearWaiting();chatQuestions(hub).clear();clearManagementApprovals(hub);}hub.audit({principal:'owner',action:'emergency_stop.update',detail:body.enabled?'enabled':'disabled'});return {enabled:body.enabled};});
   app.get('/api/v1/audit',route,async(request)=>{
     const q=z.object({limit:z.coerce.number().int().min(1).max(500).default(100),cursor:z.string().max(256).optional(),before:z.coerce.number().int().optional(),from:z.coerce.number().int().optional(),to:z.coerce.number().int().optional(),action:z.string().max(160).optional(),outcome:z.string().max(160).optional(),principal:z.string().max(160).optional(),resource:z.string().max(160).optional(),profile_id:z.string().uuid().optional(),account_id:z.string().uuid().optional(),account_alias:z.string().max(80).optional()}).parse(request.query);
     const where:string[]=[],values:(string|number)[]=[];
