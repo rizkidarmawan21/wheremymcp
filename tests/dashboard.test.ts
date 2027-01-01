@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFile, readdir} from 'node:fs/promises';
+import {join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {credential, pages, password, startDashboard, type PageName} from './fixtures/dashboard.js';
@@ -738,3 +739,76 @@ test('owner adds a command server from pasted JSON, switches modes without losin
   } finally { await app.stop(); }
 });
 
+test('a paused server says so, an edit that ends direct runs shows it before saving, and Default access shows its real state', {timeout: 120_000}, async () => {
+  const app = await startDashboard([{name: 'append', description: 'Append a reviewed note', inputSchema: {type: 'object', properties: {text: {type: 'string'}}, required: ['text'], additionalProperties: false}}]);
+  const {page, row, count, view, menu} = app;
+  const dialog = page.getByRole('dialog');
+  const button = (name: string) => dialog.getByRole('button', {name, exact: true});
+  const closed = () => dialog.waitFor({state: 'hidden'});
+  const writes = () => dialog.getByLabel('Let write and delete tools run without asking', {exact: true});
+  const policy = () => row('SELECT write_policy,status FROM upstream WHERE name=?', 'Notes');
+  // Screenshots at a phone width are written only when WHEREMYMCP_UX3_SHOTS names a folder.
+  const shots = process.env.WHEREMYMCP_UX3_SHOTS;
+  const shot = async (name: string) => { if (shots) await page.screenshot({path: join(shots, `ux3-${name}.png`)}); };
+  try {
+    await app.claim();
+    await view('connections');
+    await page.getByRole('button', {name: 'Add account'}).first().click();
+    await dialog.getByLabel('Name', {exact: true}).fill('browser-account');
+    await dialog.getByLabel('Secret', {exact: true}).fill(credential);
+    await button('Add account').click();
+    await closed();
+    const connection = row('SELECT id FROM connection WHERE alias=?', 'browser-account');
+
+    await view('servers');
+    await page.setViewportSize({width: 390, height: 844});
+    await page.getByRole('button', {name: 'Add server'}).first().click();
+    await dialog.getByLabel('Name', {exact: true}).fill('Notes');
+    await dialog.getByLabel('MCP URL').fill(app.upstreamUrl);
+    await dialog.getByLabel('Account', {exact: true}).selectOption(connection.id);
+    await dialog.getByLabel('Private IP addresses to allow').fill('127.0.0.1');
+    await button('Add server').click();
+    await closed();
+    await page.getByText('Notes added with').waitFor();
+    assert.ok(count('SELECT count(*) FROM profile_grant') > 0, 'Adding with trust and the Default switch on gives the Default profile the tools');
+    // Default already reaches every tool: the dialog says so and offers no switch that would do nothing.
+    await menu('Notes', 'Enable tools');
+    await dialog.getByText('The Default profile already has access to these tools.').waitFor();
+    assert.equal(await dialog.getByLabel('Give the Default profile access', {exact: true}).count(), 0);
+    await shot('3-default-access');
+    await page.keyboard.press('Escape');
+    await closed();
+
+    // Direct runs on, then an account change: the edit must say it turns them off, and the switch must show off before saving.
+    await menu('Notes', 'Edit');
+    await writes().click();
+    await button('Save changes').click();
+    await closed();
+    assert.equal(policy().write_policy, 'allow');
+    await menu('Notes', 'Edit');
+    assert.equal(await writes().isChecked(), true);
+    await dialog.getByLabel('Account', {exact: true}).selectOption('');
+    await dialog.getByText('This edit turns off "Let write and delete tools run without asking"').waitFor();
+    await dialog.getByText('Saving pauses this server').waitFor();
+    assert.equal(await writes().isChecked(), false, 'The switch must not look on while the save ends it off');
+    await shot('2-edit-resets-writes');
+    await button('Save changes').click();
+    await closed();
+    assert.deepEqual({...policy()}, {write_policy: 'approve', status: 'registered'});
+    await page.getByText('Write and delete tools need approval again.').waitFor();
+
+    // The table names the cause in plain words, never the old status.
+    await page.getByText('Paused, enable its tools', {exact: true}).waitFor();
+    assert.equal(await page.getByText('Needs approval', {exact: true}).count(), 0);
+    await shot('1-paused-status');
+
+    // The account changed, so the grants made for the old account no longer match: the dialog offers the switch again, off.
+    const before = count('SELECT count(*) FROM profile_grant');
+    await menu('Notes', 'Enable tools');
+    await dialog.getByText('The Default profile has no access to these tools yet.').waitFor();
+    assert.equal(await dialog.getByLabel('Give the Default profile access', {exact: true}).isChecked(), false);
+    await page.keyboard.press('Escape');
+    await closed();
+    assert.equal(count('SELECT count(*) FROM profile_grant'), before, 'Closing the dialog changes no access');
+  } finally { await app.stop(); }
+});
