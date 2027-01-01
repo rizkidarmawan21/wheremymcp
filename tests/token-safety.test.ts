@@ -56,7 +56,7 @@ test('a management delete of a profile waits for owner approval of the exact cal
  assert.ok(f.hub.db.prepare('SELECT id FROM profile WHERE id=?').get(created.id),'nothing changes before approval');
  const pending=(await f.owner('GET','/api/v1/approvals/pending')).json();
  assert.equal(pending.management.length,1);
- assert.deepEqual(Object.keys(pending.management[0]).sort(),['created_at','expires_at','id','operation','requester','status','target']);
+ assert.equal(JSON.stringify(pending.management[0]).includes('token'),false);assert.equal(pending.management[0].target_id,created.id);assert.equal(pending.management[0].changed,false);
  assert.equal(pending.management[0].target,'Disposable');assert.equal(pending.management[0].requester,'Manager');
  assert.equal(pending.management[0].operation,'profile_delete');
  // Another client asking for the same call does not use the owner's approval.
@@ -159,4 +159,102 @@ test('revoke management-issued needs owner step-up and revokes only clients a ma
  assert.equal(f.hub.db.prepare("SELECT status FROM client WHERE name='Delegated agent'").pluck().get(),'revoked');
  assert.equal(f.hub.db.prepare("SELECT status FROM client WHERE name='Owner agent'").pluck().get(),'active');
  assert.equal(f.hub.db.prepare("SELECT count(*) FROM audit_event WHERE action='client.revoke_management_issued'").pluck().get(),1);
+});
+
+test('a server a management client repointed gets no grants from management until the owner grants it again',async t=>{
+ const f=await fixture(t),issued=await f.issue(['read','write']),manager=await f.connect(issued.token);
+ const server=(await f.owner('POST','/api/v1/upstreams',{name:'Repointed',url:'https://8.8.8.8/mcp'})).json().upstream;
+ const toolId=randomUUID();f.hub.db.prepare("INSERT INTO tool(id,upstream_id,name,gateway_name,input_schema,fingerprint,approved_fingerprint,risk,enabled) VALUES(?,?,'read_docs',?,'{}','fp','fp','read',1)").run(toolId,server.id,'grant-mark-'+toolId);
+ f.hub.db.prepare("UPDATE upstream SET status='active' WHERE id=?").run(server.id);
+ const profile=defaultProfile(f.hub);
+ f.hub.db.prepare('INSERT INTO profile_grant(profile_id,tool_id,connection_id,action_class) VALUES(?,?,NULL,?)').run(profile,toolId,'read');
+ const mark=()=>f.hub.setting('grant_required:'+server.id)==='true';
+ // First repoint by management: grants dropped, mark set.
+ assert.equal((await manager.callTool({name:'server_update',arguments:{id:server.id,url:'https://8.8.8.8/mcp?x'}})).isError,true,'query strings are refused');
+ assert.equal((await manager.callTool({name:'server_update',arguments:{id:server.id,url:'https://8.8.4.4/mcp'}})).isError,undefined);
+ assert.equal(mark(),true);
+ assert.equal(f.hub.db.prepare('SELECT count(*) FROM profile_grant').pluck().get(),0);
+ // Second repoint keeps the mark.
+ assert.equal((await manager.callTool({name:'server_update',arguments:{id:server.id,url:'https://8.8.8.8/mcp'}})).isError,undefined);
+ assert.equal(mark(),true,'a second repoint keeps the mark');
+ // The server is active again, but management cannot grant it: set access and clone both refuse or skip.
+ f.hub.db.prepare("UPDATE upstream SET status='active' WHERE id=?").run(server.id);f.hub.db.prepare("DELETE FROM settings WHERE key=?").run('import_requires_refresh:'+server.id);
+ const refused=await manager.callTool({name:'profile_set_access',arguments:{id:profile,server_ids:[server.id],confirm_replace:true}});
+ assert.equal(refused.isError,true);assert.match(text(refused),/owner must grant this MCP server again/);
+ assert.equal(f.hub.db.prepare('SELECT count(*) FROM profile_grant').pluck().get(),0);
+ const cloned=await manager.callTool({name:'profile_clone',arguments:{id:profile,name:'Cloned by management'}});
+ assert.equal(cloned.isError,undefined,text(cloned));
+ assert.equal(f.hub.db.prepare("SELECT count(*) FROM profile_grant pg JOIN profile p ON p.id=pg.profile_id WHERE p.name='Cloned by management'").pluck().get(),0,'a delegated clone skips the server');
+ // The owner's own grant clears the mark, and management may grant again after that.
+ const ownerGrant=await f.owner('PUT',`/api/v1/profiles/${profile}/grants`,{grants:[{tool_id:toolId,action_class:'read'}]});
+ assert.equal(ownerGrant.statusCode,200,ownerGrant.body);
+ assert.equal(mark(),false,'the owner grant clears the mark');
+ // A repoint after that sets the mark again, so the owner's older grant does not carry over.
+ assert.equal((await manager.callTool({name:'server_update',arguments:{id:server.id,url:'https://8.8.4.4/mcp'}})).isError,undefined);
+ assert.equal(mark(),true);
+});
+
+test('a config import marks each imported server, so its grants wait for the owner to save them',async t=>{
+ const f=await fixture(t);
+ const server=(await f.owner('POST','/api/v1/upstreams',{name:'Imported',url:'https://8.8.8.8/mcp'})).json().upstream;
+ const {exportConfig,importConfig}=await import('../src/backup.js');
+ const config=await exportConfig(f.hub);
+ assert.ok(config.upstreams.some((u:any)=>u.id===server.id));
+ f.hub.db.prepare("DELETE FROM settings WHERE key=?").run('grant_required:'+server.id);
+ f.hub.db.prepare('DELETE FROM upstream WHERE id=?').run(server.id);
+ await importConfig(f.hub,{...config,profiles:[],connections:[],tools:[],grants:[],skills:[]});
+ assert.equal(f.hub.setting('grant_required:'+server.id),'true');
+});
+
+test('a request whose target was renamed is flagged, cannot be approved, and a repeat call makes a new request with the new values',async t=>{
+ const f=await fixture(t),issued=await f.issue(['read','delete']),manager=await f.connect(issued.token);
+ const server=(await f.owner('POST','/api/v1/upstreams',{name:'Old name',url:'https://8.8.8.8/mcp'})).json().upstream;
+ assert.equal((await manager.callTool({name:'server_delete',arguments:{id:server.id,confirm:true}})).isError,true);
+ assert.equal((await f.owner('PATCH',`/api/v1/upstreams/${server.id}`,{name:'New name'})).statusCode,200);
+ const flagged=(await f.owner('GET','/api/v1/approvals/pending')).json().management[0];
+ assert.equal(flagged.changed,true);assert.equal(flagged.current_details.find((row:any)=>row.label==='Server').value,'New name');
+ const id=flagged.id;
+ assert.equal((await f.owner('POST',`/api/v1/management/approvals/${id}/approve`)).statusCode,409,'a changed request cannot be approved');
+ assert.equal((await manager.callTool({name:'server_delete',arguments:{id:server.id,confirm:true}})).isError,true,'the repeat waits again');
+ const fresh=(await f.owner('GET','/api/v1/approvals/pending')).json().management;
+ assert.equal(fresh.length,1);assert.equal(fresh[0].changed,false);assert.equal(fresh[0].details[0].value,'New name');
+ assert.equal((await f.owner('POST',`/api/v1/management/approvals/${fresh[0].id}/approve`)).statusCode,200);
+ assert.equal((await manager.callTool({name:'server_delete',arguments:{id:server.id,confirm:true}})).isError,undefined);
+ assert.equal(f.hub.db.prepare('SELECT count(*) FROM upstream').pluck().get(),0);
+});
+
+test('a stopped gateway refuses changes from management, even when they are repeated or approved earlier',async t=>{
+ const f=await fixture(t),issued=await f.issue(['read','write','delete']),manager=await f.connect(issued.token);
+ const server=(await f.owner('POST','/api/v1/upstreams',{name:'Stopped MCP',url:'https://8.8.8.8/mcp'})).json().upstream;
+ assert.equal((await manager.callTool({name:'server_delete',arguments:{id:server.id,confirm:true}})).isError,true);
+ const waiting=(await f.owner('GET','/api/v1/approvals/pending')).json().management[0];
+ assert.equal((await f.owner('POST',`/api/v1/management/approvals/${waiting.id}/approve`)).statusCode,200);
+ await f.owner('POST','/api/v1/emergency-stop',{enabled:true});
+ const blocked=await manager.callTool({name:'server_delete',arguments:{id:server.id,confirm:true}});
+ assert.equal(blocked.isError,true);assert.match(text(blocked),/Emergency stop is active/);
+ assert.equal((await manager.callTool({name:'server_update',arguments:{id:server.id,name:'During stop'}})).isError,true);
+ assert.equal((await manager.callTool({name:'server_auto_approve',arguments:{id:server.id,trust_server:true}})).isError,true);
+ assert.equal(f.hub.db.prepare('SELECT count(*) FROM upstream').pluck().get(),1,'nothing was deleted');
+ assert.equal(f.hub.db.prepare("SELECT name FROM upstream").pluck().get(),'Stopped MCP','nothing was renamed');
+ await f.owner('POST','/api/v1/emergency-stop',{enabled:false});
+});
+
+test('requests and approvals of a management client end with its revoke or rotate, and an approved one can be withdrawn',async t=>{
+ const f=await fixture(t),issued=await f.issue(['read','write']),manager=await f.connect(issued.token);
+ const args={name:'Waiting agent',kind:'codex',profile_id:defaultProfile(f.hub)};
+ assert.equal((await manager.callTool({name:'client_create',arguments:args})).isError,true);
+ assert.equal((await f.owner('GET','/api/v1/approvals/pending')).json().management.length,1);
+ assert.equal((await f.owner('POST',`/api/v1/management/clients/${issued.client.id}/rotate`,{password})).statusCode,200);
+ assert.equal((await f.owner('GET','/api/v1/approvals/pending')).json().management.length,0,'a rotated requester loses its requests');
+ const again=await f.connect((await f.issue(['read','write'])).token);
+ assert.equal((await again.callTool({name:'client_create',arguments:args})).isError,true);
+ const second=(await f.owner('GET','/api/v1/approvals/pending')).json().management[0];
+ assert.equal((await f.owner('POST',`/api/v1/management/approvals/${second.id}/approve`)).statusCode,200);
+ const withdrawn=await f.owner('POST',`/api/v1/management/approvals/${second.id}/reject`);
+ assert.equal(withdrawn.json().withdrawn,true);
+ assert.equal((await again.callTool({name:'client_create',arguments:args})).isError,true,'a withdrawn approval cannot be used');
+ const pending=(await f.owner('GET','/api/v1/approvals/pending')).json().management[0];
+ await f.owner('POST',`/api/v1/management/approvals/${pending.id}/approve`);
+ assert.equal((await f.owner('POST','/api/v1/management/clients/'+(await f.owner('GET','/api/v1/management/clients')).json().clients.find((c:any)=>c.name==='Manager'&&c.id!==issued.client.id)?.id+'/revoke')).statusCode,200);
+ assert.equal(f.hub.db.prepare("SELECT count(*) FROM audit_event WHERE action='management.approval.withdraw'").pluck().get(),1);
 });

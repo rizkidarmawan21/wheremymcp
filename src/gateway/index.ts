@@ -8,6 +8,7 @@ import safeRegex from 'safe-regex2';
 import {z} from 'zod';
 import type {Hub} from '../core.js';
 import {safeFetch,validateTarget} from './network.js';
+import {setGrantRequired} from '../grant-mark.js';
 import {listManagementTools,callManagementTool,isManagementTool,isDelegated,verifyOwnerStepUp,assertDelegation,assertManagementApproved,managementApprovals} from '../management.js';
 import {isStdio,launchSchema,launchSecrets,metadataSecrets,ProcessPool,redactSecrets,savedValue,secretReference,StartError,startTimeout,type Launch} from './stdio.js';
 import {gatewayToolName} from '../names.js';
@@ -323,7 +324,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   assertDelegation(hub,req);
   hub.db.prepare('UPDATE upstream SET name=?,url=?,connection_id=?,status=?,allowed_private_ips=?,timeout_ms=?,write_policy=? WHERE id=?').run(name,url,connectionId??null,status,JSON.stringify(allowed),timeout,policy,u.id);
   // A management change of endpoint or account leaves the profiles' grants behind, so a repointed server gets no calls until the owner grants it again.
-  if(isDelegated(req)&&(urlChanged||connectionChanged)){hub.db.prepare('DELETE FROM profile_grant WHERE tool_id IN (SELECT id FROM tool WHERE upstream_id=?)').run(u.id);audit('upstream.grants_dropped',u.id,'success','endpoint_or_account_changed_by_management');}
+  if(isDelegated(req)&&(urlChanged||connectionChanged)){hub.db.prepare('DELETE FROM profile_grant WHERE tool_id IN (SELECT id FROM tool WHERE upstream_id=?)').run(u.id);setGrantRequired(hub,u.id,true);audit('upstream.grants_dropped',u.id,'success','endpoint_or_account_changed_by_management');}
   if(launchChanged){hub.db.prepare('UPDATE upstream SET launch=? WHERE id=?').run(launch,u.id);audit('upstream.command',u.id);}
   if(urlChanged||allowedChanged||launchChanged)hub.setSetting('import_requires_refresh:'+u.id,'true');
   if(rebound)breakers.delete(u.id);
@@ -348,7 +349,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
  });
  app.delete('/api/v1/upstreams/:id',{preHandler:requireOwner},async req=>{
   assertManagementApproved(req);const u=getUpstream(identifier(req));
-  setChatConfirm(hub,u.id,false);
+  setChatConfirm(hub,u.id,false);setGrantRequired(hub,u.id,false);
   hub.db.prepare('DELETE FROM upstream WHERE id=?').run(u.id);
   hub.db.prepare('DELETE FROM settings WHERE key IN (?,?)').run(`import_requires_refresh:${u.id}`,`import_pending:${u.id}`);
   breakers.delete(u.id);audit('upstream.delete',u.id);return {deleted:true};
@@ -456,7 +457,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
  app.get('/api/v1/approvals/pending',{preHandler:requireOwner,config:{passiveSession:true}},async req=>{
   ownerOnly(req);
   return {requests:pending.waiting().flatMap(entry=>{const now=review(entry);return now?[{id:entry.id,client:now.client.name,server:now.u.name,tool:now.tool.name,risk:now.tool.risk,arguments:entry.view,redacted:entry.redacted,by_hand:needsForm(now.tool.risk,entry.redacted),created_at:entry.createdAt,expires_at:entry.expiresAt}]:[];}),
-   management:managementApprovals(hub).map(entry=>({id:entry.id,requester:entry.requesterName,operation:entry.operation,target:entry.target,status:entry.status,created_at:entry.createdAt,expires_at:entry.expiresAt}))};
+   management:managementApprovals(hub).map(entry=>({id:entry.id,requester:entry.requesterName,operation:entry.operation,target:entry.target,target_id:entry.targetId,details:entry.details,status:entry.status,changed:entry.changed,current_details:entry.currentDetails,created_at:entry.createdAt,expires_at:entry.expiresAt}))};
  });
  const waitingRequest=(req:FastifyRequest)=>{ownerOnly(req);const entry=pending.byId(identifier(req));if(!entry||!review(entry))fail('This request is no longer waiting. It expired, or access changed since the call.',404);return entry;};
  // The request body is ignored: the approval holds only what the gateway recorded from the agent's call.

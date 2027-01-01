@@ -2,7 +2,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { Hub, hashToken, httpError, SCHEMA_VERSION, type OwnerGuard } from './core.js';
-import {managementScopes,verifyOwnerStepUp,isDelegated,assertDelegation,assertManagementApproved,clearManagementApprovals} from './management.js';
+import {managementScopes,verifyOwnerStepUp,isDelegated,assertDelegation,assertManagementApproved,clearManagementApprovals,clearManagementRequests} from './management.js';
+import {grantRequired,grantRequiredSql,setGrantRequired} from './grant-mark.js';
 import {clientKinds,clientConfig} from './clients.js';
 import {pendingApprovals} from './gateway/pending.js';
 import {acceptClientToken,acceptedToken,chatQuestions,markClientToken,ownerToken,tokenOrigin,tokenVersion,undoClientToken} from './gateway/chat-confirm.js';
@@ -29,13 +30,17 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
     const id=params(request);if(!hub.db.prepare('SELECT id FROM profile WHERE id=?').get(id))throw httpError(404,'Profile not found');
     const body=z.object({grants:z.array(z.object({tool_id:idSchema,connection_id:idSchema.nullable().optional(),action_class:z.enum(['read','write','delete'])}).strict()).max(5000)}).strict().parse(request.body);
     hub.db.transaction(()=>{
-      hub.db.prepare('DELETE FROM profile_grant WHERE profile_id=?').run(id);const seen=new Set<string>();
+      hub.db.prepare('DELETE FROM profile_grant WHERE profile_id=?').run(id);const seen=new Set<string>(),servers=new Set<string>();
       for(const grant of body.grants){
         if(seen.has(grant.tool_id))throw httpError(400,'Duplicate tool grant');seen.add(grant.tool_id);
-        const tool=hub.db.prepare('SELECT t.risk,u.connection_id FROM tool t JOIN upstream u ON u.id=t.upstream_id WHERE t.id=?').get(grant.tool_id) as any;
+        const tool=hub.db.prepare('SELECT t.risk,u.connection_id,u.id AS upstream_id FROM tool t JOIN upstream u ON u.id=t.upstream_id WHERE t.id=?').get(grant.tool_id) as any;
         if(!tool || tool.risk!==grant.action_class || (grant.connection_id??null)!==tool.connection_id)throw httpError(400,'Grant must match tool risk and upstream account');
+        servers.add(tool.upstream_id);
         hub.db.prepare('INSERT INTO profile_grant VALUES(?,?,?,?)').run(id,grant.tool_id,grant.connection_id??null,grant.action_class);
       }
+      // A server whose endpoint or account a management client changed gets grants only from the owner.
+      if(isDelegated(request)){const held=[...servers].filter(server=>grantRequired(hub,server));if(held.length)throw httpError(409,'The owner must grant this MCP server again before management can grant its tools.');}
+      else for(const server of servers)setGrantRequired(hub,server,false);
       hub.db.prepare('DELETE FROM approval WHERE client_id IN (SELECT id FROM client WHERE profile_id=?)').run(id);
     })();hub.audit({principal:'owner',action:'profile.grants.update',resource:id});return {ok:true};
   });
@@ -43,7 +48,8 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
     const source=params(request);if(!hub.db.prepare('SELECT id FROM profile WHERE id=?').get(source))throw httpError(404,'Profile not found');
     const body=profileInput.parse(request.body),id=randomUUID();hub.db.transaction(()=>{
       hub.db.prepare('INSERT INTO profile VALUES(?,?,?,?,?)').run(id,body.name,body.slug||`profile-${id.slice(0,8)}`,0,Date.now());
-      hub.db.prepare('INSERT INTO profile_grant SELECT ?,tool_id,connection_id,action_class FROM profile_grant WHERE profile_id=?').run(id,source);
+      // A delegated clone skips the servers whose grants the owner must give again.
+      hub.db.prepare(`INSERT INTO profile_grant SELECT ?,pg.tool_id,pg.connection_id,pg.action_class FROM profile_grant pg JOIN tool t ON t.id=pg.tool_id WHERE pg.profile_id=?${isDelegated(request)?` AND t.upstream_id NOT IN (${grantRequiredSql})`:''}`).run(id,source);
     })();hub.audit({principal:'owner',action:'profile.clone',resource:id});return reply.code(201).send({profile:hub.db.prepare('SELECT * FROM profile WHERE id=?').get(id)});
   });
   app.delete('/api/v1/profiles/:id',route,async(request)=>{
@@ -74,7 +80,7 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
     const id=randomUUID(),token=`umcp_${randomBytes(32).toString('base64url')}`;hub.db.prepare('INSERT INTO client(id,name,kind,profile_id,token_hash,status,expires_at,created_at,management_scopes) VALUES(?,?,?,?,?,?,?,?,?)').run(id,body.name,body.kind,body.profile_id,hashToken(token),'active',body.ttl_days?Date.now()+body.ttl_days*86400_000:null,Date.now(),JSON.stringify(body.management_scopes));markClientToken(hub,id,hashToken(token),!isDelegated(request));
     hub.audit({principal:'owner',action:'client.create',resource:id});return reply.code(201).send({client:publicClient(hub.db.prepare(`SELECT ${clientColumns} FROM client WHERE id=?`).get(id)),token});
   });
-  app.post('/api/v1/clients/:id/revoke',route,async(request)=>{assertManagementApproved(request);const id=params(request);if(!hub.db.prepare("UPDATE client SET status='revoked' WHERE id=?").run(id).changes)throw httpError(404,'Client not found');hub.db.prepare('DELETE FROM approval WHERE client_id=?').run(id);hub.audit({principal:'owner',action:'client.revoke',resource:id});return {ok:true};});
+  app.post('/api/v1/clients/:id/revoke',route,async(request)=>{assertManagementApproved(request);const id=params(request);if(!hub.db.prepare("UPDATE client SET status='revoked' WHERE id=?").run(id).changes)throw httpError(404,'Client not found');clearManagementRequests(hub,id);hub.db.prepare('DELETE FROM approval WHERE client_id=?').run(id);hub.audit({principal:'owner',action:'client.revoke',resource:id});return {ok:true};});
   app.post('/api/v1/clients/:id/rotate',{...route,config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async(request)=>{
     assertManagementApproved(request);
     const id=params(request),client=hub.db.prepare('SELECT expires_at,management_scopes,status FROM client WHERE id=?').get(id) as any;
@@ -83,7 +89,7 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
     if(isDelegated(request)&&client.status!=='active')throw httpError(409,'Revoked client cannot be rotated by a delegated manager');
     // Delegated rotation must never reveal a token that carries management authority.
     if(JSON.parse(client.management_scopes).length)await verifyOwnerStepUp(hub,request,z.object({password:z.string().max(1024).optional(),totp:z.string().max(10).optional()}).strict().parse(request.body??{}));
-    const token=`umcp_${randomBytes(32).toString('base64url')}`;hub.db.prepare("UPDATE client SET token_hash=?,status='active' WHERE id=?").run(hashToken(token),id);markClientToken(hub,id,hashToken(token),!isDelegated(request));hub.db.prepare('DELETE FROM approval WHERE client_id=?').run(id);hub.audit({principal:'owner',action:'client.rotate',resource:id});return {token};
+    const token=`umcp_${randomBytes(32).toString('base64url')}`;hub.db.prepare("UPDATE client SET token_hash=?,status='active' WHERE id=?").run(hashToken(token),id);markClientToken(hub,id,hashToken(token),!isDelegated(request));hub.db.prepare('DELETE FROM approval WHERE client_id=?').run(id);clearManagementRequests(hub,id);hub.audit({principal:'owner',action:'client.rotate',resource:id});return {token};
   });
   // Lets a token issued before the chat mark existed get the mark. Only the owner, only for an active client that is
   // not a management client, not for a token a management client issued, and only for the token version the owner saw.

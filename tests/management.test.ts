@@ -114,7 +114,7 @@ test('management creates a server, bulk grants access and issues a working agent
  value(await gated(f,()=>manager.callTool({name:'client_revoke',arguments:{id:issuedAgent.client.id,confirm:true}})));await assert.rejects(agent.listTools());
  const defaultProfile=f.hub.db.prepare('SELECT id FROM profile WHERE is_default=1').pluck().get() as string;
  assert.equal((await manager.callTool({name:'profile_delete',arguments:{id:defaultProfile,confirm:true}})).isError,true);
- assert.equal(f.hub.db.prepare("SELECT count(*) FROM audit_event WHERE principal=? AND action='management.approval.request' AND resource='profile_delete' AND outcome='deny'").pluck().get('management:'+issued.client.id),1);
+ assert.equal(f.hub.db.prepare("SELECT count(*) FROM audit_event WHERE principal=? AND action='management.approval.request' AND resource=? AND json_extract(detail,'$.code')='profile_delete' AND outcome='deny'").pluck().get('management:'+issued.client.id,defaultProfile),1);
  value(await gated(f,()=>manager.callTool({name:'profile_delete',arguments:{id:profile.id,replacement_profile_id:defaultProfile,confirm:true}})));
  value(await gated(f,()=>manager.callTool({name:'server_delete',arguments:{id:server.id,confirm:true}})));assert.equal(f.hub.db.prepare('SELECT count(*) FROM upstream WHERE id=?').pluck().get(server.id),0);
 });
