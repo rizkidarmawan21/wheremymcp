@@ -107,6 +107,12 @@ A tool that changes after it was enabled is paused until the owner enables the c
 
 A server may offer at most 256 tools. When a refresh finds more, the server is refused with a message that names the limit. Reduce its toolset, then choose **Refresh tool list** from the server's menu. Many servers let you limit what they expose through their own settings, often environment variables. For a stdio server, set them as `NAME=value` lines in the command form, then choose **Enable tools**. Check that server's documentation for its variable names; WhereMyMCP does not read them.
 
+Example: the Dokploy MCP server (`@dokploy/mcp`) offers 508 tools in full, which is over the limit. As of @dokploy/mcp 0.30.7, check its docs, these variables reduce the set: set them as `NAME=value` lines in the stdio command form:
+
+- `DOKPLOY_TOOL_PRESET=core` gives 62 tools (project, server and application).
+- `DOKPLOY_TOOL_PRESET=deploy` gives 119 tools, including compose.
+- `DOKPLOY_ENABLED_TAGS=<comma-separated tags>` enables the tools with those tags.
+
 Changing a server pauses it until you choose **Enable tools** again:
 
 - A new command, argument or variable for a stdio server needs the owner password. The write policy goes back to approve.
