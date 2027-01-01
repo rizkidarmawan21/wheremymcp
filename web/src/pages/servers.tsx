@@ -140,6 +140,10 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
   const effect = server && editEffect(server, shownValues)
   const resets = !!effect?.resetsWrites
   const [touched, setTouched] = useState(false)
+  // A reset starts a new choice: an earlier switch of this dialog does not carry to the new URL, account or command.
+  useEffect(() => {
+    if (resets) setTouched(false)
+  }, [resets])
   const formValues = resets && !touched ? { ...shownValues, allow_writes: false } : shownValues
   const notes = [
     ...(mode === "json" && parsed?.ok && parsed.ignored.length ? [`Ignored: ${parsed.ignored.join(", ")}. They are not sent.`] : []),
@@ -153,7 +157,13 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
             : 'This edit turns off "Let write and delete tools run without asking". After you enable its tools again, they need approval.',
         ]
       : []),
-    ...(effect?.clearsChat ? ["This edit also turns off Confirm deletes in chat, so deletes wait on the Approvals page until it is turned on again."] : []),
+    ...(effect?.clearsChat
+      ? [
+          formValues.allow_writes
+            ? "This edit also turns off Confirm deletes in chat."
+            : "This edit also turns off Confirm deletes in chat, so deletes wait on the Approvals page until it is turned on again.",
+        ]
+      : []),
   ]
   const configHint = server ? `Saved variables show as ${savedPlaceholder}. Leave that text in place to keep the saved value.` : "One server. Its settings are read from here when you submit."
   const shownFields = mode === "json" ? jsonFields(fields).map((field) => (field.name === "config" ? { ...field, hint: configHint } : field)) : fields
@@ -261,7 +271,7 @@ function EnableTools({ servers, onSubmit }: { servers: Server[]; onSubmit: (valu
       fields={[
         { name: "trust", label: servers.length === 1 ? "I trust this server" : "I trust these servers", type: "checkbox", required: true, hint: "Their own descriptions decide which tools read, write or delete." },
         { ...writesField, value: servers.every((server) => server.write_policy === "allow") },
-        ...(plan.show ? ([{ name: "grant", label: "Give the Default profile access", type: "switch", value: plan.on, hint: plan.hint }] satisfies FieldSpec[]) : []),
+        ...(plan.show ? ([{ name: "grant", label: "Give the Default profile access", type: "switch", value: false, hint: plan.hint }] satisfies FieldSpec[]) : []),
       ]}
       onSubmit={onSubmit}
     />

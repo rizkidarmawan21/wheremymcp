@@ -53,19 +53,33 @@ test('the save sends write_policy only when the owner changed the switch or the 
   assert.equal(sendsWritePolicy({...remote, write_policy: 'approve'}, false, false), false);
 });
 
-test('the enable dialog claims coverage only for complete, non-empty access', () => {
-  assert.deepEqual(accessPlan({kind: 'none'}), {show: false, on: false, hint: ''});
+test('the enable dialog always starts the switch off and says what turning it on adds', () => {
+  assert.deepEqual(accessPlan({kind: 'none'}), {show: false, hint: ''});
   const failed = accessPlan({kind: 'failed'});
   assert.equal(failed.show, true);
-  assert.equal(failed.on, false);
+  assert.match(failed.hint, /Could not read/);
+  assert.match(failed.hint, /adds or reclassifies/);
   const none = accessPlan({kind: 'read', granted: 0, total: 0, empty: 1});
   assert.equal(none.show, true, 'a server without tools still gets the switch');
-  assert.equal(none.on, false);
   assert.match(none.hint, /No tools are listed yet/);
+  assert.match(none.hint, /adds or reclassifies/);
   const complete = accessPlan({kind: 'read', granted: 3, total: 3, empty: 0});
-  assert.equal(complete.on, true);
-  assert.match(complete.hint, /listed now/);
-  assert.equal(accessPlan({kind: 'read', granted: 3, total: 3, empty: 1}).on, false, 'a server with no tools is never covered');
-  assert.equal(accessPlan({kind: 'read', granted: 1, total: 3, empty: 0}).on, false);
-  assert.equal(accessPlan({kind: 'read', granted: 0, total: 3, empty: 0}).show, true);
+  assert.match(complete.hint, /already has access to the 3 tools listed now/);
+  assert.match(complete.hint, /While this is off, it keeps that access/, 'complete access is kept while the switch is off');
+  assert.doesNotMatch(complete.hint, /added later|include/, 'the claim covers this read only');
+  const none3 = accessPlan({kind: 'read', granted: 0, total: 3, empty: 0});
+  assert.equal(none3.show, true);
+  assert.doesNotMatch(none3.hint, /While this is off/, 'nothing granted yet, so nothing is kept');
+  const partial = accessPlan({kind: 'read', granted: 1, total: 3, empty: 0});
+  assert.match(partial.hint, /access to 1 of 3 tools listed now/);
+  assert.match(partial.hint, /While this is off, it keeps that access/);
+});
+
+test('a server without tools gets its own sentence, never the "of" count or "the rest"', () => {
+  const plan = accessPlan({kind: 'read', granted: 3, total: 3, empty: 1});
+  assert.match(plan.hint, /already has access to the 3 tools listed now/);
+  assert.match(plan.hint, /1 selected server has no tools listed yet\./);
+  assert.doesNotMatch(plan.hint, / of | the rest/);
+  const two = accessPlan({kind: 'read', granted: 3, total: 3, empty: 2});
+  assert.match(two.hint, /2 selected servers have no tools listed yet\./);
 });

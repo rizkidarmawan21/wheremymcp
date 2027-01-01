@@ -777,8 +777,9 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
 
     // Every tool is granted: the switch is on and the dialog says what that covers. Nothing is granted by saving untouched.
     await menu('Notes', 'Enable tools');
-    await dialog.getByText(/has access to the 1 tool listed now/).waitFor();
-    assert.equal(await grantSwitch().isChecked(), true);
+    await dialog.getByText(/already has access to the 1 tool listed now/).waitFor();
+    await dialog.getByText('While this is off, it keeps that access.').waitFor();
+    assert.equal(await grantSwitch().isChecked(), false, 'The switch starts off; only the owner grants');
     await shot('3-default-access');
     await page.keyboard.press('Escape');
     await closed();
@@ -812,8 +813,12 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
     await page.reload();
     await ready(page, 'servers');
 
-    // An account change pauses the server and resets direct runs; the form says so before the save.
+    // An account change pauses the server and resets direct runs; the form says so before the save. An earlier switch
+    // of this dialog (off, then on again) does not carry allow to the new account.
     await menu('Notes', 'Edit');
+    await writes().click();
+    await writes().click();
+    assert.equal(await writes().isChecked(), true);
     await account().selectOption('');
     await dialog.getByText('This edit turns off "Let write and delete tools run without asking". After you enable its tools again, they need approval.').waitFor();
     await dialog.getByText('Saving pauses this server').waitFor();
@@ -844,7 +849,7 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
     await ready(page, 'servers');
     await menu('Notes', 'Edit');
     await account().selectOption(connection.id);
-    await dialog.getByText('This edit also turns off Confirm deletes in chat').waitFor();
+    await dialog.getByText('This edit also turns off Confirm deletes in chat, so deletes wait on the Approvals page until it is turned on again.').waitFor();
     await button('Save changes').click();
     await closed();
     assert.notEqual(row('SELECT value FROM settings WHERE key=?', `chat_confirm:${id}`)?.value, 'true', 'The pause turns chat confirmation off');

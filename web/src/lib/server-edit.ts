@@ -46,20 +46,20 @@ export function grantCoverage(tools: Tool[], grants: Grant[]) {
 export type AccessRead = { kind: "none" } | { kind: "failed" } | { kind: "read"; granted: number; total: number; empty: number }
 
 /**
- * Whether the enable dialog offers the Default-access switch, its starting value and its hint. Coverage is claimed only
- * when every selected server has tools and all of them are granted. A failed read still shows the switch, off.
+ * Whether the enable dialog offers the Default-access switch, and its hint. The switch always starts off: only the
+ * owner's click grants access. Turning it on also grants the tools that this read adds or reclassifies.
  */
-export function accessPlan(read: AccessRead): { show: boolean; on: boolean; hint: string } {
-  if (read.kind === "none") return { show: false, on: false, hint: "" }
-  if (read.kind === "failed") return { show: true, on: false, hint: "Could not read the Default profile's access. Turn this on to give it access to these tools." }
+export function accessPlan(read: AccessRead): { show: boolean; hint: string } {
+  if (read.kind === "none") return { show: false, hint: "" }
+  const adds = "Turning this on also gives the Default profile the tools this read adds or reclassifies."
+  if (read.kind === "failed") return { show: true, hint: `Could not read the Default profile's access. ${adds}` }
   const { granted, total, empty } = read
-  if (total === 0) return { show: true, on: false, hint: "No tools are listed yet. Turn this on to give the Default profile access to them once they are enabled." }
-  if (granted === total && empty === 0)
-    return { show: true, on: true, hint: `The Default profile has access to the ${plural(total, "tool")} listed now. Keep this on to include tools added later. Turning it off does not remove access.` }
-  if (granted === 0) return { show: true, on: false, hint: "The Default profile has no access to these tools yet. Turn this on to give it access." }
-  return {
-    show: true,
-    on: false,
-    hint: `The Default profile has access to ${granted} of ${plural(total, "tool")} listed now. Turn this on to give it the rest${empty ? " and the servers with no tools yet" : ""}.`,
-  }
+  const sentences: string[] = []
+  if (total === 0) sentences.push("No tools are listed yet.", adds)
+  else if (granted === total) sentences.push(`The Default profile already has access to the ${plural(total, "tool")} listed now.`, "While this is off, it keeps that access.", adds)
+  else if (granted === 0) sentences.push("The Default profile has no access to these tools yet.", adds)
+  else sentences.push(`The Default profile has access to ${granted} of ${plural(total, "tool")} listed now.`, "While this is off, it keeps that access.", adds)
+  // A server without tools is named on its own sentence: its tools are not covered by the listed ones.
+  if (total > 0 && empty > 0) sentences.push(`${empty} selected ${empty === 1 ? "server has" : "servers have"} no tools listed yet.`)
+  return { show: true, hint: sentences.join(" ") }
 }
