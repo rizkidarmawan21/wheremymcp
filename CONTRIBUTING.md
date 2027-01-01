@@ -39,9 +39,29 @@ Optional dashboard screenshots: `HUB_CAPTURE_DASHBOARD=true npm test` saves them
 
 ## Work on the dashboard
 
-Run `npm run dev` and `npm run dev:web` side by side. The second one reloads on every change and passes API calls to port 8080. Open **http://localhost:5173** (the Vite port), not the gateway address. The gateway answers 403 to claim and login from that origin unless it is listed in `HUB_ORIGIN`, so start `npm run dev` with `HUB_ORIGIN=http://localhost:5173` and the data and key variables from the source install steps.
+The first run needs a data directory, a master key and a setup token. Run these once from the repository root, in one shell:
 
-To run the app from source, set the data directory and the master key path first. The [source install steps](docs/install/README.md#source-install) show the variables.
+```sh
+npm ci
+export HUB_DATA_DIR="$PWD/.local/state"
+export HUB_MASTER_KEY_FILE="$PWD/.local/secrets/master.key"
+export HUB_BOOTSTRAP_TOKEN_FILE="$PWD/.local/secrets/bootstrap.token"
+npm run cli -- init
+cat "$HUB_BOOTSTRAP_TOKEN_FILE"
+```
+
+`init` creates the master key and the token, and the `cat` prints the token you enter when you claim the owner. Keep `.local/` out of commits.
+
+Then, in that same shell, run the gateway and the dashboard side by side:
+
+```sh
+HUB_ORIGIN=http://localhost:5173 npm run dev
+npm run dev:web
+```
+
+The Vite dev server reloads on every change and passes API calls to the gateway on port 8080. Open **http://localhost:5173** (the Vite port), not the gateway address. The gateway answers 403 to claim and login from that origin unless it is listed in `HUB_ORIGIN`, which is why the first command sets it. If the master key file does not exist yet, `npm run dev` fails with `ENOENT`. Run `init` first.
+
+The [source install steps](docs/install/README.md#source-install) describe the same variables for a production-style run.
 
 ## Code layout
 

@@ -7,7 +7,7 @@ Run one process, one owner and one SQLite database per installation. Use a local
 From the app checkout:
 
 ```sh
-docker compose up --build -d
+docker compose up --build -d --wait
 docker compose ps
 curl --fail http://127.0.0.1:8080/health/ready
 ```
