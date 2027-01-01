@@ -115,10 +115,10 @@ Example: the Dokploy MCP server (`@dokploy/mcp`) offers 508 tools in full, which
 
 Changing a server pauses it until you choose **Enable tools** again:
 
-- A new command, argument or variable for a stdio server needs the owner password. The write policy goes back to approve.
-- A new URL, account or private address pauses the server. Changing the URL or account also resets the write policy to approve.
+- A new command, argument or variable for a stdio server needs the owner password. The write policy goes back to approve, unless you allow direct runs in that same edit.
+- A new URL, account or private address pauses the server. Changing the URL or account also resets the write policy to approve, unless you allow direct runs in that same edit.
 
-A management client with Write scope can re-enable a paused server with `server_auto_approve`, which approves the server's current tools. It cannot set the write policy to `allow`. A server paused by a URL, account or command change is already at approve. A server paused only by a private address change keeps its write policy, so if it was set to `allow`, re-enabling it also restores direct runs.
+A management client with Write scope can re-enable a paused server with `server_auto_approve`, which approves the server's current tools. It cannot set the write policy to `allow`. A server paused by a URL, account or command change is back at approve, unless the owner allowed direct runs in that same edit. A server paused only by a private address change keeps its write policy, so if it was set to `allow`, re-enabling it also restores direct runs.
 
 Tools that a refresh finds for the first time are stored disabled and unreviewed. Enable them after you check their classification under **Tools**.
 

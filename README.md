@@ -27,7 +27,7 @@ Without a gateway, every agent client keeps its own copy of each server's creden
 | Capability | What you control |
 | --- | --- |
 | MCP gateway | Register Streamable HTTP servers and stdio commands, and discover their tools through one `/mcp` endpoint. |
-| Tool approval | Enable the current tools of selected trusted servers in bulk, or review them one by one. Metadata changes quarantine affected tools until you approve them again. A tool's risk class comes from the server's own hints, so a tool marked read-only runs without approval: bulk-enable only servers you trust. |
+| Tool approval | Enable the current tools of selected trusted servers in bulk, or review them one by one. Metadata changes quarantine affected tools until you approve them again. A tool's risk class comes from the server's own hints, so a tool marked read-only (and not destructive) runs without approval: bulk-enable only servers you trust. |
 | Profiles and clients | Choose whole servers or single tools for each profile. Issue, rotate, expire or revoke client tokens. |
 | Multiple accounts | Keep account connections under distinct aliases and stable IDs, with encrypted provider credentials. |
 | Write policy | Per server, either write and delete calls need your approval, or they run directly. Running directly includes deletes, with no second chance. |
@@ -92,7 +92,7 @@ Log in and enable authenticator MFA under **Security**. Owner claim closes boots
 3. To limit which tools agents get, open **Profiles** and choose **Edit tools**. To correct how a tool is classified, use **Tools**. Tools that a refresh finds later stay off until you enable them.
 4. Under **Agent clients**, choose **Connect an agent**. Save the token when it appears, and follow the steps shown under it.
 
-Changing a stdio command, its arguments or variables, or a remote URL, account or private address pauses the server until you choose **Enable tools**. Changing the command, URL or account also resets the write policy to approve. For the pause and the 256-tool limit, see [large servers](docs/dashboard.md#large-servers).
+Changing a stdio command, its arguments or variables, or a remote URL, account or private address pauses the server until you choose **Enable tools**. Changing the command, URL or account also resets the write policy to approve, unless you allow direct runs in that same edit. For the pause and the 256-tool limit, see [large servers](docs/dashboard.md#large-servers).
 
 Write and delete calls need approval under **Approvals**, unless the server lets its tools run directly (write policy `allow`). A blocked call appears there by itself: approve it, then ask the agent to repeat the same call. See [gateway compatibility](docs/compatibility/gateway.md) for protocol details and limits.
 

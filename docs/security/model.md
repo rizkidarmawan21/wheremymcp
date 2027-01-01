@@ -26,7 +26,7 @@ Public mode requires an exact HTTPS origin, explicitly trusted proxy IPs and own
 
 Bulk approval uses explicit `destructiveHint: true` for Delete, `readOnlyHint: true` for Read, and Write otherwise. A tool without hints whose name contains a word such as delete, remove or purge is classified as Delete. Server metadata is trusted only after owner confirmation.
 
-The risk class comes from the upstream server's own hints, not from a review of what the tool does. A tool marked `readOnlyHint: true` is classified as Read and runs without approval, whatever its name. Enable tools in bulk only on servers you trust.
+The risk class comes from the upstream server's own hints, not from a review of what the tool does. A tool marked `readOnlyHint: true` is classified as Read and runs without approval, whatever its name, unless it also sets `destructiveHint: true`. That hint is checked first and makes the tool Delete. Enable tools in bulk only on servers you trust.
 
 Write and Delete calls need a one-use approval for each call, unless the owner sets the server's write policy to `allow`. Then writes and deletes run at once, with no approval page and no second chance. Each direct delete is audited as `tool.run_direct`. Future metadata changes still quarantine tools. Bulk approval does not create profile grants.
 
