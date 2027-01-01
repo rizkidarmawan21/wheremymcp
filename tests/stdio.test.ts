@@ -186,7 +186,7 @@ test('the saved-value placeholder keeps a stored variable and is never stored; u
 test('plain redaction helpers: overlaps are merged, arguments with userinfo or bearer values count, plain variables do not',()=>{
  assert.equal(redactSecrets('abcdefghij',['abcdefgh','cdefghij']),'[REDACTED]');
  assert.deepEqual(secretArgs(['https://user:pw-canary-12@example.com/mcp','Bearer tok-canary-123456']),['user:pw-canary-12','pw-canary-12','tok-canary-123456']);
- assert.deepEqual(metadataSecrets({command:'node',args:[],env:{TOOLSET:'save_note',API_TOKEN:'abcdefgh1234'}} as any),['abcdefgh1234']);
+ assert.deepEqual(metadataSecrets({command:'node',args:[],env:{TOOLSET:'save_note',API_TOKEN:'abcdefgh1234'}} as any),['abcdefgh1234']); // gitleaks:allow
 });
 
 test('owner auto-approve enables a disabled command server again; a plain refresh and a stopped gateway do not',async t=>{

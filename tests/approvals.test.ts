@@ -164,7 +164,7 @@ test('waiting requests are capped per client and in total, and rejected ones kee
 });
 
 const b64='Q29uZ3JhdHVsYXRpb25zIHlvdSBmb3VuZCB0aGUga2V5IG1hdGVyaWFsIDEyMzQ1';
-const pem=`-----BEGIN PRIVATE KEY-----\n${b64.slice(0,64).padEnd(64,'A')}\nZm9v\n-----END PRIVATE KEY-----`;
+const pem=`-----BEGIN PRIVATE KEY-----\n${b64.slice(0,64).padEnd(64,'A')}\nZm9v\n-----END PRIVATE KEY-----`; // gitleaks:allow
 
 test('redaction hides a clean credential token and nothing around it',()=>{
  const jwt='eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl';
@@ -182,7 +182,7 @@ test('redaction cannot be used to hide a command or a target from the owner',()=
   {cmd:'TOKEN=abc12345; docker volume rm prod'},
   {cmd:'KEY=abc12345 rm -rf /srv'},
   {cmd:'-----BEGIN PRIVATE KEY-----\ndocker volume rm prod'},
-  {cmd:'-----BEGIN PRIVATE KEY-----\ndocker volume rm prod\n-----END PRIVATE KEY-----'},
+  {cmd:'-----BEGIN PRIVATE KEY-----\ndocker volume rm prod\n-----END PRIVATE KEY-----'}, // gitleaks:allow
   {cmd:'-----BEGIN PRIVATE KEY-----\n/var/lib/docker/volumes\n-----END PRIVATE KEY-----'},
   {cmd:'rm -rf basic /var/lib/docker'},
   {cmd:'bearer production-database'},
@@ -197,7 +197,7 @@ test('redaction cannot be used to hide a command or a target from the owner',()=
   {key:'AUTH_DISABLED',value:'true'},
   {credentials:{name:'prod-db-01',path:'/srv/data1'},secrets:[{id:'prod-db-01'}]},
   {auth:{database:'customers2024'}},
-  {token:'7f9c24e5-1c2b-4d3a-9e8f-0a1b2c3d4e5f'},
+  {token:'7f9c24e5-1c2b-4d3a-9e8f-0a1b2c3d4e5f'}, // gitleaks:allow
  ])assert.deepEqual(redactArguments(args),{value:args,redacted:false},JSON.stringify(args));
 });
 
