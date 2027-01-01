@@ -3,6 +3,8 @@ name: Bug report
 about: Something does not work as the documentation says
 ---
 
+Security problem? Do not file it here. See SECURITY.md in the repository root.
+
 **What happened**
 
 **What you expected**

@@ -1,6 +1,6 @@
 # WhereMyMCP
 
-WhereMyMCP is a self-hosted gateway for MCP tool servers. Agent clients, such as Claude Code or Codex, connect to one endpoint on your own instance. You decide which servers and tools each agent may use, and you approve risky calls in a dashboard.
+WhereMyMCP is a self-hosted gateway for MCP tool servers. Agent clients, such as Claude Code or Codex, connect to one endpoint on your own instance. You decide which servers and tools each agent may use, and you approve risky calls in the dashboard or, where you enable it, in the agent's own confirmation dialog.
 
 Without a gateway, every agent client keeps its own copy of each server's credentials and sees every tool the server offers. WhereMyMCP keeps the provider credentials on your instance, gives each agent its own revocable token, and holds writes and deletes for your approval unless you allow them for a trusted server.
 
@@ -27,7 +27,7 @@ Without a gateway, every agent client keeps its own copy of each server's creden
 | Capability | What you control |
 | --- | --- |
 | MCP gateway | Register Streamable HTTP servers and stdio commands, and discover their tools through one `/mcp` endpoint. |
-| Tool approval | Enable the current tools of selected trusted servers in bulk, or review them one by one. Metadata changes quarantine affected tools until you approve them again. |
+| Tool approval | Enable the current tools of selected trusted servers in bulk, or review them one by one. Metadata changes quarantine affected tools until you approve them again. A tool's risk class comes from the server's own hints, so a tool marked read-only runs without approval: bulk-enable only servers you trust. |
 | Profiles and clients | Choose whole servers or single tools for each profile. Issue, rotate, expire or revoke client tokens. |
 | Multiple accounts | Keep account connections under distinct aliases and stable IDs, with encrypted provider credentials. |
 | Write policy | Per server, either write and delete calls need your approval, or they run directly. Running directly includes deletes, with no second chance. |
@@ -111,7 +111,7 @@ Codex, configuration files, Cursor and the other clients the dashboard supports 
 
 Agents can also administer the gateway over the same `/mcp` connection and client token. Management starts off. You turn it on per client under **Agent clients**, with **View settings**, **View and change settings** or **Full control**. Only the owner can grant management access or rotate a management-enabled client token.
 
-Management Write can issue ordinary agent tokens and change access; treat it as configuration administration. See [Management MCP](docs/management-mcp.md) for scopes, tools and migration.
+Management Write can issue ordinary agent tokens, change access and re-enable a paused server's current tools. It cannot set a server's write policy to `allow`. Treat it as configuration administration. See [Management MCP](docs/management-mcp.md) for scopes, tools and migration.
 
 ## Connections and integrations
 
@@ -127,7 +127,8 @@ OAuth integrations use your own provider app configuration. Consent, app verific
 - The owner signs in with a password, optional authenticator MFA and one-use recovery codes. Agents use separate, hashed, revocable client tokens, each bound to a profile.
 - Provider credentials and backups are encrypted. Keep the master key apart from the state and the backups. Losing it prevents recovery.
 - Every tool call checks current access, connection state, tool approval and metadata fingerprint.
-- The gateway blocks private and metadata addresses unless you add an exact IP exception. No telemetry is sent.
+- Metadata addresses are always blocked, even with an exception. Other private addresses are blocked unless you add an exact IP exception. No telemetry is sent.
+- Delete confirmation in the client's chat dialog is off by default. It trusts the client program to ask, so see [confirm deletes in chat](docs/dashboard.md#confirm-deletes-in-chat) before you turn it on.
 - Public mode needs an exact HTTPS origin, trusted proxy IPs and owner MFA.
 
 The full security facts are in the [security model](docs/security/model.md). Read the [public deployment guide](docs/security/public-deployment.md) before you expose the service, and [SECURITY.md](SECURITY.md) for how to report a vulnerability.

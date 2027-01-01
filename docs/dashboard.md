@@ -107,7 +107,7 @@ A tool that changes after it was enabled is paused until the owner enables the c
 
 A server may offer at most 256 tools. When a refresh finds more, the server is refused with a message that names the limit. Reduce its toolset, then choose **Refresh tool list** from the server's menu. Many servers let you limit what they expose through their own settings, often environment variables. For a stdio server, set them as `NAME=value` lines in the command form, then choose **Enable tools**. Check that server's documentation for its variable names; WhereMyMCP does not read them.
 
-Example: the Dokploy MCP server (`@dokploy/mcp`) offers 508 tools in full, which is over the limit. As of @dokploy/mcp 0.30.7, check its docs, these variables reduce the set: set them as `NAME=value` lines in the stdio command form:
+Example: the Dokploy MCP server (`@dokploy/mcp`) offers 508 tools in full, which is over the limit. As of @dokploy/mcp 0.30.7, these variables reduce the set (check its docs for changes). Set them as `NAME=value` lines in the stdio command form:
 
 - `DOKPLOY_TOOL_PRESET=core` gives 62 tools (project, server and application).
 - `DOKPLOY_TOOL_PRESET=deploy` gives 119 tools, including compose.
@@ -117,6 +117,8 @@ Changing a server pauses it until you choose **Enable tools** again:
 
 - A new command, argument or variable for a stdio server needs the owner password. The write policy goes back to approve.
 - A new URL, account or private address pauses the server. Changing the URL or account also resets the write policy to approve.
+
+A management client with Write scope can re-enable a paused server with `server_auto_approve`, which approves the server's current tools. It cannot set the write policy to `allow`. A server paused by a URL, account or command change is already at approve. A server paused only by a private address change keeps its write policy, so if it was set to `allow`, re-enabling it also restores direct runs.
 
 Tools that a refresh finds for the first time are stored disabled and unreviewed. Enable them after you check their classification under **Tools**.
 
