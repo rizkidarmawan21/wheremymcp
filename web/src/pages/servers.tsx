@@ -29,7 +29,7 @@ const states: Record<string, [Tone, string]> = {
 export const ServerStatus = ({ status }: { status: string }) => {
   const [tone, label] = states[status] ?? ["neutral", status]
   // Below sm the words wrap, so a long status does not push the row's Actions button off the screen.
-  return <Status tone={tone} className="h-auto max-w-full py-0.5 whitespace-normal text-left sm:h-5.5 sm:py-0 sm:whitespace-nowrap">{label}</Status>
+  return <Status tone={tone} className="h-auto max-w-full py-0.5 whitespace-normal text-left sm:h-5.5 sm:py-0 sm:whitespace-nowrap [&>svg]:shrink-0">{label}</Status>
 }
 
 const writesField: FieldSpec = {
@@ -145,17 +145,14 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
   useEffect(() => {
     if (resets) setTouched(false)
   }, [resets])
-  // The same for Confirm deletes in chat: a save that turns it off shows it off until the owner turns it on in this edit.
-  const clearsChat = !!effect?.clearsChat
-  const [chatTouched, setChatTouched] = useState(false)
-  useEffect(() => {
-    if (clearsChat) setChatTouched(false)
-  }, [clearsChat])
+  // A save that pauses the server turns Confirm deletes in chat off (in src/gateway/index.ts), so its switch is locked off.
+  const locksChat = !!effect?.pauses
   const formValues = {
     ...shownValues,
     ...(resets && !touched ? { allow_writes: false } : {}),
-    ...(clearsChat && !chatTouched ? { chat_confirm: false } : {}),
+    ...(locksChat ? { chat_confirm: false } : {}),
   }
+  const formFields = locksChat ? fields.map((field) => (field.name === "chat_confirm" ? { ...field, disabled: true } : field)) : fields
   const notes = [
     ...(mode === "json" && parsed?.ok && parsed.ignored.length ? [`Ignored: ${parsed.ignored.join(", ")}. They are not sent.`] : []),
     ...(mode === "json" && parsed?.ok && parsed.removed.length ? [`Saved variables left out are removed: ${parsed.removed.join(", ")}.`] : []),
@@ -172,13 +169,14 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
     ...(effect?.clearsChat
       ? [
           formValues.allow_writes
-            ? "This edit also turns off Confirm deletes in chat."
-            : "This edit also turns off Confirm deletes in chat, so deletes wait on the Approvals page until it is turned on again.",
+            ? "This edit also turns off Confirm deletes in chat. Turn it on again after saving."
+            : "This edit also turns off Confirm deletes in chat, so deletes wait on the Approvals page. Turn it on again after saving.",
         ]
       : []),
+    ...(effect?.pauses && !server?.chat_confirm && !formValues.allow_writes ? ["Confirm deletes in chat stays off in this edit. Turn it on again after saving."] : []),
   ]
   const configHint = server ? `Saved variables show as ${savedPlaceholder}. Leave that text in place to keep the saved value.` : "One server. Its settings are read from here when you submit."
-  const shownFields = mode === "json" ? jsonFields(fields).map((field) => (field.name === "config" ? { ...field, hint: configHint } : field)) : fields
+  const shownFields = mode === "json" ? jsonFields(formFields).map((field) => (field.name === "config" ? { ...field, hint: configHint } : field)) : formFields
 
   // Switching never refuses or wipes input. An unchanged generated JSON switches without parsing. A JSON that is
   // not valid switches too, and keeps its text: it is shown again on the next switch to JSON, and the Form keeps its values.
@@ -248,7 +246,6 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
         values={formValues}
         onChange={(name, value) => {
           if (name === "allow_writes") setTouched(true)
-          if (name === "chat_confirm") setChatTouched(true)
           setValues((previous) => ({ ...previous, [name]: value }))
         }}
         onSubmit={submitForm}
@@ -435,9 +432,12 @@ export function ServersPage() {
   const edit = (server: Server) =>
     open({
       title: `Edit ${server.name}`,
-      description: server.launch
-        ? "A new command, argument or variable needs your password and pauses the server until you enable its tools again."
-        : "A new URL, account or private address pauses the server until you enable its tools again.",
+      description:
+        server.status === "disabled"
+          ? "The server stays disabled after saving. The changes listed below still apply."
+          : server.launch
+            ? "A new command, argument or variable needs your password and pauses the server until you enable its tools again."
+            : "A new URL, account or private address pauses the server until you enable its tools again.",
       body: (
         <ServerForm
           submit="Save changes"
@@ -461,7 +461,11 @@ export function ServersPage() {
             close()
             const paused = server.status !== "disabled" && (moved || ("allowed_private_ips" in data && JSON.stringify(data.allowed_private_ips) !== JSON.stringify(server.allowed_private_ips)))
             const reset = server.write_policy === "allow" && upstream.write_policy === "approve"
-            toast.success(paused ? `Server saved. It is paused until you use "Enable tools".${reset ? " Write and delete tools need approval again." : ""}${chat_confirm && !upstream.chat_confirm ? " Confirm deletes in chat is off again." : ""}` : "Server saved.")
+            // A disabled server is not paused, but a save still resets these settings, so the toast says so.
+            const lead = server.status === "disabled" ? "Server saved. It stays disabled." : paused ? 'Server saved. It is paused until you use "Enable tools".' : "Server saved."
+            const resetNote = reset ? "Write and delete tools need approval again." : ""
+            const chatNote = server.chat_confirm && !upstream.chat_confirm ? "Confirm deletes in chat is off again." : ""
+            toast.success([lead, resetNote, chatNote].filter(Boolean).join(" "))
             await query.reload()
           }}
         />

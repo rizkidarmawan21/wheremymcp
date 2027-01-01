@@ -749,6 +749,7 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
   const grantSwitch = () => dialog.getByLabel('Give the Default profile access', {exact: true});
   const policy = () => row('SELECT write_policy,status FROM upstream WHERE name=?', 'Notes');
   const account = () => dialog.getByLabel('Account', {exact: true});
+  const chat = () => dialog.getByLabel('Confirm deletes in chat', {exact: true});
   // Screenshots at a phone width are written only when WHEREMYMCP_UX3_SHOTS names a folder.
   const shots = process.env.WHEREMYMCP_UX3_SHOTS;
   const shot = async (name: string) => { if (shots) await page.screenshot({path: join(shots, `ux3-${name}.png`)}); };
@@ -865,25 +866,34 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
     await page.reload();
     await ready(page, 'servers');
     await menu('Notes', 'Edit');
-    const chat = () => dialog.getByLabel('Confirm deletes in chat', {exact: true});
     assert.equal(await chat().isChecked(), true);
     await account().selectOption(connection.id);
-    await dialog.getByText('This edit also turns off Confirm deletes in chat, so deletes wait on the Approvals page until it is turned on again.').waitFor();
+    await dialog.getByText('This edit also turns off Confirm deletes in chat, so deletes wait on the Approvals page. Turn it on again after saving.').waitFor();
     assert.equal(await chat().isChecked(), false, 'The chat switch must not look on while the save turns it off');
+    assert.equal(await chat().isDisabled(), true, 'The chat switch is locked while the save pauses the server');
+    await chat().dispatchEvent('click');
+    assert.equal(await chat().isChecked(), false, 'Turning it on during a pausing edit does nothing');
     await button('Save changes').click();
     await closed();
     assert.notEqual(row('SELECT value FROM settings WHERE key=?', `chat_confirm:${id}`)?.value, 'true', 'The pause turns chat confirmation off');
 
-    // A disabled server stays disabled through a save, so the form does not say that saving pauses it.
-    hub.db.prepare("UPDATE upstream SET status='disabled' WHERE id=?").run(id);
+    // A disabled server stays disabled through a save. The dialog does not say it pauses the server, but the save still
+    // resets direct runs and chat confirmation, and the toast reports it.
+    hub.db.prepare("UPDATE upstream SET status='disabled', write_policy='allow' WHERE id=?").run(id);
     await page.reload();
     await ready(page, 'servers');
     await menu('Notes', 'Edit');
+    assert.equal(await dialog.getByText('pauses the server').count(), 0, 'A disabled server is not said to be paused');
+    assert.equal(await writes().isChecked(), true);
     await account().selectOption('');
+    await writes().waitFor({state: 'visible'});
+    assert.equal(await writes().isChecked(), false, 'The reset shows off before the save');
     assert.equal(await dialog.getByText('Saving pauses this server').count(), 0, 'A disabled server is not paused by a save');
+    assert.equal(await chat().isDisabled(), true, 'Chat confirmation is locked while the save pauses it; it was already off');
     await button('Save changes').click();
     await closed();
-    assert.equal(policy().status, 'disabled');
+    assert.deepEqual({...policy()}, {write_policy: 'approve', status: 'disabled'});
+    await page.getByText('Server saved. It stays disabled. Write and delete tools need approval again.').waitFor();
   } finally { await app.stop(); }
 });
 
