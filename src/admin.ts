@@ -42,7 +42,11 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
       // A server whose endpoint or account a management client changed gets grants only from the owner.
       if(isDelegated(request)){const held=[...servers].filter(server=>grantRequired(hub,server));if(held.length)throw httpError(409,'The owner must grant this MCP server again before management can grant its tools.');}
       // Only an explicit confirmation of a server clears its mark. A save from a stale page does not.
-      else for(const server of servers)if(grantRequired(hub,server)&&body.confirm_server_ids?.includes(server)){setGrantRequired(hub,server,false);clearManagedChanges(hub,server);}
+      else {
+        // A stale or unconfirmed save may not grant a changed server's tools, so the whole save is refused.
+        if([...servers].some(server=>grantRequired(hub,server)&&!body.confirm_server_ids?.includes(server)))throw httpError(409,'This MCP server was changed by management. Confirm it under Profiles before granting its tools.');
+        for(const server of servers)if(grantRequired(hub,server)){setGrantRequired(hub,server,false);clearManagedChanges(hub,server);}
+      }
       hub.db.prepare('DELETE FROM approval WHERE client_id IN (SELECT id FROM client WHERE profile_id=?)').run(id);
     })();hub.audit({principal:'owner',action:'profile.grants.update',resource:id});return {ok:true};
   });

@@ -4,7 +4,7 @@ import { toast } from "sonner"
 
 import { attempt, useDialogs } from "@/components/dialogs"
 import { Form, initialValues, useOwnerFields, type FieldSpec } from "@/components/form"
-import { EmptyState, Load, PageHeader, ReloadButton, Status, type Tone } from "@/components/page"
+import { EmptyState, Load, PageHeader, ReloadButton, Status, showHidden, type Tone } from "@/components/page"
 import { Button } from "@/components/ui/button"
 import { ChatConfirmClients } from "@/components/chat-confirm"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -63,9 +63,16 @@ async function enableTools(server: Server, allow_writes: boolean) {
 
 /** Adds every enabled tool of the given servers to the default profile and keeps its other access. */
 async function grantToDefault(serverIds: string[]) {
-  const [{ profiles }, { tools }] = await Promise.all([v1<{ profiles: Profile[] }>("profiles"), v1<{ tools: Tool[] }>("tools")])
+  const [{ profiles }, { tools }, { upstreams }] = await Promise.all([
+    v1<{ profiles: Profile[] }>("profiles"),
+    v1<{ tools: Tool[] }>("tools"),
+    v1<{ upstreams: Server[] }>("upstreams"),
+  ])
   const profile = profiles.find((item) => item.is_default)
   if (!profile) return
+  // A server whose URL or account management changed gets no grant here until the owner confirms it under Profiles.
+  const held = upstreams.filter((server) => server.grant_required && serverIds.includes(server.id))
+  if (held.length) throw new Error(`${held.map((server) => server.name).join(", ")}: changed by management. Confirm it under Profiles before granting its tools.`)
   const { grants } = await v1<{ grants: Grant[] }>(`profiles/${profile.id}`)
   const byId = new Map(tools.map((tool) => [tool.id, tool]))
   const next = new Map<string, Grant>()
@@ -561,7 +568,7 @@ export function ServersPage() {
                             {server.grant_required && (
                               <p className="text-xs text-warning">
                                 URL or account changed by management. Grant its tools again under Profiles.
-                                {server.managed_changes?.length ? ` Was ${server.managed_changes.map((change) => `${change.field} ${change.from}`).join(", ")}.` : ""}
+                                {server.managed_changes?.length ? showHidden(` Was ${server.managed_changes.map((change) => `${change.field} ${change.from}`).join(", ")}.`) : ""}
                               </p>
                             )}
                           </TableCell>

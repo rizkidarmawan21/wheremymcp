@@ -16,6 +16,9 @@ export type ManagedChange={field:'name'|'URL'|'account';from:string;at:number};
 const changesKey=(upstreamId:string)=>'managed_change:'+upstreamId;
 export function managedChanges(hub:Hub,upstreamId:string):ManagedChange[]{return JSON.parse(hub.setting(changesKey(upstreamId))??'[]') as ManagedChange[];}
 export function recordManagedChanges(hub:Hub,upstreamId:string,changes:Array<Omit<ManagedChange,'at'>>):void{
- const at=Date.now();hub.setSetting(changesKey(upstreamId),JSON.stringify([...managedChanges(hub,upstreamId),...changes.map(change=>({...change,at}))].slice(-5)));
+ // One entry per field, holding the value before management's first change of it, so the owner sees the original.
+ const at=Date.now(),kept=managedChanges(hub,upstreamId);
+ for(const change of changes)if(!kept.some(item=>item.field===change.field))kept.push({...change,at});
+ hub.setSetting(changesKey(upstreamId),JSON.stringify(kept));
 }
 export function clearManagedChanges(hub:Hub,upstreamId:string):void{hub.db.prepare('DELETE FROM settings WHERE key=?').run(changesKey(upstreamId));}
