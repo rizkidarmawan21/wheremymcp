@@ -150,23 +150,31 @@ function WriteTools({ server, onListed }: { server: Server; onListed: (tools: { 
     onListed(writes.map((tool) => ({ id: tool.id, fingerprint: tool.fingerprint })))
   }, [query.data])
   // The fingerprint sent is the one shown, so a tool that changed since is refused, not marked.
-  const mark = (tool: Tool) => attempt(async () => {
-    await v1(`tools/${tool.id}/approve`, "POST", { risk: "delete", enabled: true, fingerprint: tool.fingerprint })
+  const mark = (tool: Tool, risk: "write" | "delete") => attempt(async () => {
+    await v1(`tools/${tool.id}/approve`, "POST", { risk, enabled: true, fingerprint: tool.fingerprint })
     await query.reload()
   })
   if (query.loading && !query.data) return <p className="text-sm text-muted-foreground">Loading tools.</p>
   if (!writes.length) return <p className="text-sm text-muted-foreground">No write tool is enabled on this server.</p>
   return (
     <div className="grid gap-2">
-      <p className="text-sm font-medium">Write tools run without asking</p>
-      <p className="text-sm text-muted-foreground">Mark a tool as delete if it can destroy something. Deletes then wait on the Approvals page.</p>
+      <p className="text-sm font-medium">Write tools</p>
+      <p className="text-sm text-muted-foreground">A reviewed write runs at once. A write that is not reviewed asks on the Approvals page. Mark a tool as delete if it can destroy something: its deletes always ask.</p>
       <ul className="grid gap-2">
         {writes.map((tool) => (
           <li key={tool.id} className="flex flex-col gap-2 rounded-md border p-3 sm:flex-row sm:items-center sm:justify-between">
             <span className="min-w-0 break-all font-mono text-sm">{tool.name}</span>
-            <Button type="button" variant="outline" size="sm" className="shrink-0" onClick={() => mark(tool)}>
-              Mark as delete
-            </Button>
+            <span className="text-sm text-muted-foreground">{tool.reviewed ? "Runs at once" : "Asks"}</span>
+            <div className="flex shrink-0 gap-2">
+              {!tool.reviewed && (
+                <Button type="button" variant="outline" size="sm" onClick={() => mark(tool, "write")}>
+                  Mark reviewed
+                </Button>
+              )}
+              <Button type="button" variant="outline" size="sm" onClick={() => mark(tool, "delete")}>
+                Mark as delete
+              </Button>
+            </div>
           </li>
         ))}
       </ul>
@@ -340,7 +348,7 @@ function EnableTools({ servers, onSubmit }: { servers: Server[]; onSubmit: (valu
       submit="Enable tools"
       fields={[
         { name: "trust", label: servers.length === 1 ? "I trust this server" : "I trust these servers", type: "checkbox", required: true, hint: "Their own descriptions decide which tools read, write or delete." },
-        { ...writesField, value: servers.every((server) => server.write_policy === "allow") ? "allow" : "approve" },
+        { ...writesField, value: servers.every((server) => server.write_policy === servers[0]!.write_policy) ? servers[0]!.write_policy : "approve" },
         ...(plan.show ? ([{ name: "grant", label: "Give the Default profile access", type: "switch", value: false, hint: plan.hint }] satisfies FieldSpec[]) : []),
       ]}
       onSubmit={onSubmit}

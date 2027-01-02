@@ -37,6 +37,8 @@ export interface Tool {
   fingerprint: string
   approved_fingerprint: string | null
   previous_metadata: unknown
+  // Set by the tools list without paging: the owner reviewed this version, so a write runs at once under deletes only.
+  reviewed?: boolean
   risk: Risk | "unreviewed"
   enabled: number
 }

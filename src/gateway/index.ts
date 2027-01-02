@@ -14,7 +14,7 @@ import {isStdio,launchSchema,launchSecrets,metadataSecrets,ProcessPool,redactSec
 import {gatewayToolName} from '../names.js';
 import {pendingApprovals,pendingLifetime,pendingMaxBytes,redactArguments,type PendingRequest} from './pending.js';
 import {safeReason,type Log} from '../log.js';
-import {writePolicyOf,setWritePolicy,needsApprovalFor,writesDirect,markReviewed,unmarkReviewed,markListed,type WritePolicy} from './write-policy.js';
+import {writePolicyOf,setWritePolicy,needsApprovalFor,writesDirect,markReviewed,reviewed,unmarkReviewed,markListed,moveGrants,type WritePolicy} from './write-policy.js';
 import {acceptedToken,chatConfirmOn,setChatConfirm,chatQuestions,questionText,questionLifetime,managementBucketFull,ownerToken,tokenOrigin,tokenVersion} from './chat-confirm.js';
 export {safeFetch,validateTarget} from './network.js';
 
@@ -295,6 +295,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
     const order:string[]=['read','write','delete'],classified=order.indexOf(classifyRisk(tool.name,JSON.parse(tool.annotations)));
     if(isDelegated(req)&&classified<order.indexOf(tool.risk))fail('owner_required_for_lower_risk',403);
     const risk=order[Math.max(classified,order.indexOf(tool.risk))]!;
+    if(!isDelegated(req))moveGrants(hub,tool,risk);
     hub.db.prepare('UPDATE tool SET risk=?,enabled=1,approved_fingerprint=fingerprint,previous_metadata=NULL WHERE id=?').run(risk,tool.id);
     hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);if(isDelegated(req))unmarkReviewed(hub,tool.id);else markReviewed(hub,tool);riskCounts[risk as keyof typeof riskCounts]++;approved++;audit('tool.approve',tool.id,'success','trusted_server_annotations');
    }
@@ -374,7 +375,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   breakers.delete(u.id);audit('upstream.delete',u.id);return {deleted:true};
  });
  app.get('/api/v1/tools',{preHandler:requireOwner},async req=>{
-  if((req.query as any).limit===undefined)return {tools:(hub.db.prepare('SELECT tool.*,upstream.connection_id,upstream.name AS upstream_name,upstream.status AS upstream_status FROM tool JOIN upstream ON upstream.id=tool.upstream_id ORDER BY gateway_name').all() as ToolRow[]).map(parseTool)};
+  if((req.query as any).limit===undefined)return {tools:(hub.db.prepare('SELECT tool.*,upstream.connection_id,upstream.name AS upstream_name,upstream.status AS upstream_status FROM tool JOIN upstream ON upstream.id=tool.upstream_id ORDER BY gateway_name').all() as ToolRow[]).map(row=>({...parseTool(row),reviewed:reviewed(hub,row)}))};
   const q=z.object({limit:z.coerce.number().int().min(1).max(100),offset:z.coerce.number().int().min(0).max(100000).default(0),server_id:z.string().uuid().optional(),search:z.string().max(200).optional(),include_metadata:z.enum(['true','false']).default('false')}).strict().parse(req.query);
   const where:string[]=[],values:string[]=[];
   if(q.server_id){where.push('tool.upstream_id=?');values.push(q.server_id);}
@@ -389,6 +390,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   // The reviewer approves the version it saw. A refresh since then changed the metadata, so the review must be repeated.
   if(b.fingerprint!==undefined&&b.fingerprint!==tool.fingerprint)fail('tool_changed_since_review',409);
   const order:string[]=['read','write','delete'];if(isDelegated(req)&&order.indexOf(String(b.risk))<Math.max(order.indexOf(tool.risk),order.indexOf(classifyRisk(tool.name,JSON.parse(tool.annotations)))))fail('owner_required_for_lower_risk',403);
+  if(!isDelegated(req))moveGrants(hub,tool,String(b.risk));
   hub.db.prepare('UPDATE tool SET risk=?,enabled=?,approved_fingerprint=fingerprint,previous_metadata=NULL WHERE id=?').run(b.risk,b.enabled?1:0,tool.id);hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);if(!isDelegated(req)&&b.enabled===true)markReviewed(hub,tool);else unmarkReviewed(hub,tool.id);audit('tool.approve',tool.id);return {tool:parseTool(getTool(tool.id))};});
  app.post('/api/v1/approvals',{preHandler:requireOwner},async req=>{ownerOnly(req);const b=body(req);if(typeof b.client_id!=='string'||typeof b.tool_id!=='string'||!b.arguments||typeof b.arguments!=='object'||Array.isArray(b.arguments))fail('invalid_approval');const tool=getTool(b.tool_id);const c=hub.db.prepare('SELECT * FROM client WHERE id=?').get(b.client_id) as ClientRow|undefined;if(!c)fail('invalid_client');const u=authorization(c,tool);if(!needsApprovalFor(hub,tool,u))fail('approval_not_required');const schema=JSON.parse(tool.input_schema),validate=compileSchema(schema);if(!validate(b.arguments)){const given=b.arguments as Record<string,unknown>,missing=(Array.isArray(schema.required)?schema.required as string[]:[]).filter(name=>!Object.hasOwn(given,name));fail(missing.length?`Missing required arguments: ${missing.join(', ')}`.slice(0,500):`The arguments do not match the tool schema: ${(validate.errors??[]).slice(0,3).map(error=>`${error.instancePath||'/'} ${error.message}`).join('; ')}`.slice(0,500));}const ttl=Number(b.ttl_seconds??120);if(!Number.isInteger(ttl)||ttl<1||ttl>300)fail('invalid_approval_ttl');const id=randomUUID();hub.db.prepare('INSERT INTO approval VALUES(?,?,?,?,?,NULL)').run(id,c.id,tool.id,argumentHash(b.arguments),Date.now()+ttl*1000);pending.remove(requestKey(c.id,tool.id,argumentHash(b.arguments)));audit('approval.create',id);return {approval_id:id};});
 

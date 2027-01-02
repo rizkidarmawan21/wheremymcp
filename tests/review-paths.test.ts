@@ -192,3 +192,30 @@ test('an endpoint change, a same-value policy write and a restore leave no mode;
  importConfig(f.hub,{...exported,profiles:[],connections:[],grants:[],skills:[]});
  assert.equal(f.hub.db.prepare("SELECT count(*) FROM settings WHERE substr(key,1,14) IN ('writes_direct:','reviewed_tool:')").pluck().get(),0,'import');
 });
+
+test('an owner raise keeps the grant and the call waits; lowering and a delegated raise never widen access',async t=>{
+ const f=await fixture(t),{call}=await f.agent('grants');
+ const update=f.toolNamed('application-update'),remove=f.toolNamed('application-delete');
+ const grant=(tool:any)=>f.hub.db.prepare('SELECT action_class FROM profile_grant WHERE tool_id=?').pluck().get(tool.id);
+ assert.equal(grant(update),'write');
+ // The owner marks the write as delete: the grant follows the class, so the call waits for approval instead of being refused.
+ await f.ok('POST',`/api/v1/tools/${update.id}/approve`,{risk:'delete',enabled:true});
+ assert.equal(grant(update),'delete');
+ assert.equal(await call('application-update',{applicationId:'a'}),'approval_required','a raised tool waits, it is not refused');
+ // The owner lowers it again: nothing moves, so the higher grant no longer matches and the call is refused.
+ await f.ok('POST',`/api/v1/tools/${update.id}/approve`,{risk:'write',enabled:true});
+ assert.equal(grant(update),'delete','a lowering moves no grant');
+ assert.equal(await call('application-update',{applicationId:'b'}),'tool_unavailable');
+ // A grant of write, and a delegated raise to delete: the grant stays write, so the call is refused, not widened.
+ f.hub.db.prepare("UPDATE profile_grant SET action_class='write' WHERE tool_id=?").run(update.id);
+ const manage=await f.manager(['read','write']);
+ assert.equal((await manage('tool_approve',{id:update.id,risk:'delete',enabled:true})).isError,false);
+ assert.equal(grant(update),'write','a delegated raise moves no grant');
+ assert.equal(await call('application-update',{applicationId:'c'}),'tool_unavailable');
+ // Owner auto-approve raises a write that the name classes as delete: the grant moves with the class.
+ await f.ok('POST',`/api/v1/tools/${remove.id}/approve`,{risk:'write',enabled:true});
+ f.hub.db.prepare("UPDATE profile_grant SET action_class='write' WHERE tool_id=?").run(remove.id);
+ await f.ok('POST',`/api/v1/upstreams/${f.server.id}/auto-approve-tools`,{trust_server:true});
+ assert.equal(f.toolNamed('application-delete').risk,'delete');
+ assert.equal(grant(remove),'delete','auto-approve raise moves the grant');
+});

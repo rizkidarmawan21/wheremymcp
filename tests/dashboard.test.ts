@@ -936,3 +936,57 @@ test('a server added without trust gets the Default switch, off, and enabling it
     assert.ok(count('SELECT count(*) FROM profile_grant') > 0, 'Turning the switch on grants the Default profile the enabled tools');
   } finally { await app.stop(); }
 });
+
+test('Enable tools starts from the server policy, and a write that was not reviewed asks until the owner marks it', {timeout: 120_000}, async () => {
+  const app = await startDashboard([{name: 'append', description: 'Append a reviewed note', inputSchema: {type: 'object', properties: {text: {type: 'string'}}, required: ['text'], additionalProperties: false}}]);
+  const {page, hub, row, view, menu} = app;
+  const dialog = page.getByRole('dialog');
+  const button = (name: string) => dialog.getByRole('button', {name, exact: true});
+  const closed = () => dialog.waitFor({state: 'hidden'});
+  const writes = () => dialog.getByLabel('Write policy', {exact: true});
+  try {
+    await app.claim();
+    await view('connections');
+    await page.getByRole('button', {name: 'Add account'}).first().click();
+    await dialog.getByLabel('Name', {exact: true}).fill('browser-account');
+    await dialog.getByLabel('Secret', {exact: true}).fill(credential);
+    await button('Add account').click();
+    await closed();
+    const connection = row('SELECT id FROM connection WHERE alias=?', 'browser-account');
+    await view('servers');
+    await page.getByRole('button', {name: 'Add server'}).first().click();
+    await dialog.getByLabel('Name', {exact: true}).fill('Notes');
+    await dialog.getByLabel('MCP URL').fill(app.upstreamUrl);
+    await dialog.getByLabel('Account', {exact: true}).selectOption(connection.id);
+    await dialog.getByLabel('Private IP addresses to allow').fill('127.0.0.1');
+    await button('Add server').click();
+    await closed();
+    const id = row('SELECT id FROM upstream WHERE name=?', 'Notes').id;
+
+    await page.getByText('Notes added with').waitFor();
+    // Adding with trust marked the tool reviewed. A write enabled by management is not review, so the test clears the mark.
+    hub.db.prepare("DELETE FROM settings WHERE key LIKE 'reviewed_tool:%'").run();
+
+    // The owner sets deletes only in the edit dialog, which lists the write tools with their state.
+    await menu('Notes', 'Edit');
+    await writes().selectOption('deletes_only');
+    await dialog.getByText('Asks', {exact: true}).waitFor();
+    await button('Save changes').click();
+    await closed();
+    assert.equal(hub.setting('writes_direct:' + id), 'true');
+
+    // Enable tools starts from the policy the server has now, not from the default.
+    await menu('Notes', 'Enable tools');
+    assert.equal(await writes().inputValue(), 'deletes_only');
+    await page.keyboard.press('Escape');
+    await closed();
+
+    // A write enabled later by management asks again. Marking it reviewed makes it run at once; the mark is stored for that version.
+    hub.db.prepare("DELETE FROM settings WHERE key LIKE 'reviewed_tool:%'").run();
+    await menu('Notes', 'Edit');
+    await dialog.getByText('Asks', {exact: true}).waitFor();
+    await button('Mark reviewed').click();
+    await dialog.getByText('Runs at once', {exact: true}).waitFor();
+    assert.equal(hub.db.prepare("SELECT count(*) FROM settings WHERE key LIKE 'reviewed_tool:%'").pluck().get(), 1);
+  } finally { await app.stop(); }
+});
