@@ -156,8 +156,13 @@ test('a management client reads the audit log without the address of a refused t
   const text = JSON.stringify(read.content);
   assert(text.includes('client.ip_refused'), 'the refusal is listed');
   assert.equal(text.includes('198.51.100.9'), false, 'the management reader does not see the address');
+  const overview = await reader.callTool({name:'overview_get', arguments:{}});
+  assert.equal(overview.isError, undefined);
+  assert(JSON.stringify(overview.content).includes('client.ip_refused'), 'the overview lists the refusal');
+  assert.equal(JSON.stringify(overview.content).includes('198.51.100.9'), false, 'the management overview does not show the address');
   const owner = (await f.owner('GET', '/api/v1/audit?action=client.ip_refused')).json();
   assert(JSON.stringify(owner.events).includes('ip:198.51.100.9'), 'the owner sees the address');
+  assert(JSON.stringify((await f.owner('GET', '/api/v1/overview')).json().recent_events).includes('ip:198.51.100.9'), 'the owner overview shows the address');
 });
 
 test('the owner edits the list with a password, validation applies, and management cannot read or change it', async t => {

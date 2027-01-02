@@ -155,6 +155,8 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
     return clientConfig(kind,url);
   });
   app.post('/api/v1/emergency-stop',route,async(request)=>{const body=z.object({enabled:z.boolean()}).strict().parse(request.body);hub.setSetting('emergency_stop',String(body.enabled));if(body.enabled){hub.db.prepare('DELETE FROM approval').run();pendingApprovals(hub).clearWaiting();chatQuestions(hub).clear();clearManagementApprovals(hub);}hub.audit({principal:'owner',action:'emergency_stop.update',detail:body.enabled?'enabled':'disabled'});return {enabled:body.enabled};});
+  // The address of a refused token stays with the owner; a management reader sees that the refusal happened.
+  const redactForDelegated=(request:any,events:any[])=>{if(isDelegated(request))for(const event of events)if(event.action==='client.ip_refused')event.detail='';};
   app.get('/api/v1/audit',route,async(request)=>{
     const q=z.object({limit:z.coerce.number().int().min(1).max(500).default(100),cursor:z.string().max(256).optional(),before:z.coerce.number().int().optional(),from:z.coerce.number().int().optional(),to:z.coerce.number().int().optional(),action:z.string().max(160).optional(),outcome:z.string().max(160).optional(),principal:z.string().max(160).optional(),resource:z.string().max(160).optional(),profile_id:z.string().uuid().optional(),account_id:z.string().uuid().optional(),account_alias:z.string().max(80).optional()}).parse(request.query);
     const where:string[]=[],values:(string|number)[]=[];
@@ -163,15 +165,14 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
     for(const [field,value] of [['profile_id',q.profile_id],['account_id',q.account_id],['account_alias',q.account_alias]] as const){if(value!==undefined){where.push(`${field}=?`);values.push(value);}}
     const events=hub.db.prepare(`SELECT * FROM audit_event${where.length?' WHERE '+where.join(' AND '):''} ORDER BY ts DESC,id DESC LIMIT ?`).all(...values,q.limit) as any[];
     for(const event of events)parseDetail(event);
-    // The address of a refused token stays with the owner; a management reader sees that the refusal happened.
-    if(isDelegated(request))for(const event of events)if(event.action==='client.ip_refused')event.detail='';
+    redactForDelegated(request,events);
     const last=events.at(-1);return {events,next_before:events.length===q.limit?last.ts:null,next_cursor:events.length===q.limit?Buffer.from(JSON.stringify({ts:last.ts,id:last.id})).toString('base64url'):null};
   });
   const counts=()=>({...Object.fromEntries(['connection','upstream','tool','client','profile','skill'].map(table=>[`${table}s`,(hub.db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as {count:number}).count])),
     enabled_tools:hub.db.prepare("SELECT count(*) FROM tool t JOIN upstream u ON u.id=t.upstream_id WHERE t.enabled=1 AND t.approved_fingerprint=t.fingerprint AND u.status='active'").pluck().get(),
     grants:hub.db.prepare("SELECT count(*) FROM profile_grant g JOIN tool t ON t.id=g.tool_id JOIN upstream u ON u.id=t.upstream_id WHERE t.enabled=1 AND t.approved_fingerprint=t.fingerprint AND u.status='active' AND g.action_class=t.risk AND g.connection_id IS u.connection_id").pluck().get(),
     active_clients:hub.db.prepare("SELECT count(*) FROM client WHERE status='active' AND (expires_at IS NULL OR expires_at>?)").pluck().get(Date.now())});
-  app.get('/api/v1/overview',route,async()=>({counts:counts(),emergency_stop:hub.setting('emergency_stop')==='true',recent_events:(hub.db.prepare('SELECT * FROM audit_event ORDER BY ts DESC LIMIT 12').all() as any[]).map(e=>parseDetail(e))}));
+  app.get('/api/v1/overview',route,async(request)=>{const recent=(hub.db.prepare('SELECT * FROM audit_event ORDER BY ts DESC LIMIT 12').all() as any[]).map(e=>parseDetail(e));redactForDelegated(request,recent);return {counts:counts(),emergency_stop:hub.setting('emergency_stop')==='true',recent_events:recent};});
   app.get('/api/v1/overview/activity',route,async(request)=>{
     const {days,tz_offset}=z.object({days:z.coerce.number().int().min(1).max(90).default(14),tz_offset:z.coerce.number().int().min(-840).max(840).default(0)}).strict().parse(request.query);
     // tz_offset follows Date.getTimezoneOffset(): minutes to add to local time to reach UTC.
