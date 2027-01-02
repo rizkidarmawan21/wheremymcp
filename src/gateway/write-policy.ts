@@ -25,7 +25,7 @@ export const reviewed=(hub:Hub,tool:{id:string;fingerprint:string}):boolean=>hub
 // Callers raise only for the owner; a delegated raise leaves the grants as they are, which also stops them matching.
 const classes=['read','write','delete'];
 export function moveGrants(hub:Hub,tool:{id:string;risk:string},risk:string):void{
- if(classes.indexOf(risk)<=classes.indexOf(tool.risk))return;
+ if(tool.risk!=='write'||risk!=='delete')return;
  hub.db.prepare('UPDATE profile_grant SET action_class=? WHERE tool_id=? AND action_class=?').run(risk,tool.id,tool.risk);
 }
 export const unmarkReviewed=(hub:Hub,toolId:string):void=>{hub.db.prepare('DELETE FROM settings WHERE key=?').run(reviewKey(toolId));};

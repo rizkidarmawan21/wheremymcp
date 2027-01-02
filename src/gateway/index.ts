@@ -297,7 +297,9 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
     const risk=order[Math.max(classified,order.indexOf(tool.risk))]!;
     if(!isDelegated(req))moveGrants(hub,tool,risk);
     hub.db.prepare('UPDATE tool SET risk=?,enabled=1,approved_fingerprint=fingerprint,previous_metadata=NULL WHERE id=?').run(risk,tool.id);
-    hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);if(isDelegated(req))unmarkReviewed(hub,tool.id);else markReviewed(hub,tool);riskCounts[risk as keyof typeof riskCounts]++;approved++;audit('tool.approve',tool.id,'success','trusted_server_annotations');
+    hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);
+    // Enabling in bulk is not a review: an owner's enable leaves the marks alone, and a delegated one removes them.
+    if(isDelegated(req))unmarkReviewed(hub,tool.id);riskCounts[risk as keyof typeof riskCounts]++;approved++;audit('tool.approve',tool.id,'success','trusted_server_annotations');
    }
    if(policy!==undefined){const before=writePolicyOf(hub,current);setWritePolicy(hub,original.id,policy);if(policy==='deletes_only'&&!isDelegated(req))setChatConfirm(hub,original.id,false);if(policy!==before){audit('upstream.write_policy',original.id,'success',policy);endWaiting(original.id);}}
    hub.db.prepare("UPDATE upstream SET status='active' WHERE id=?").run(original.id);audit('upstream.tools.auto_approve',original.id,'success','explicit_server_trust');

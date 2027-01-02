@@ -219,3 +219,28 @@ test('an owner raise keeps the grant and the call waits; lowering and a delegate
  assert.equal(f.toolNamed('application-delete').risk,'delete');
  assert.equal(grant(remove),'delete','auto-approve raise moves the grant');
 });
+
+test('only a write raised to delete moves its grant; a raise from read moves none',async t=>{
+ const f=await fixture(t),{call}=await f.agent('raise-read');
+ const one=f.toolNamed('application-one');
+ const grant=(tool:any)=>f.hub.db.prepare('SELECT action_class FROM profile_grant WHERE tool_id=?').pluck().get(tool.id);
+ assert.equal(grant(one),'read');
+ await f.ok('POST',`/api/v1/tools/${one.id}/approve`,{risk:'write',enabled:true});
+ assert.equal(grant(one),'read','a read raised to write keeps its grant');
+ assert.equal(await call('application-one',{applicationId:'a'}),'tool_unavailable','the raised read no longer matches its grant');
+});
+
+test('owner bulk enable marks nothing: under deletes only the enabled writes ask until listed or marked',async t=>{
+ const f=await fixture(t),{call}=await f.agent('bulk');
+ const update=f.toolNamed('application-update');
+ // The fixture enabled the server as the owner: no tool is marked reviewed.
+ assert.deepEqual(f.marks(),[]);
+ await setPolicy(f,{write_policy:'deletes_only'});
+ assert.equal(await call('application-update',{applicationId:'a'}),'approval_required','the enabled write asks');
+ // A later bulk enable under deletes only does not mark it either.
+ await f.ok('POST',`/api/v1/upstreams/${f.server.id}/auto-approve-tools`,{trust_server:true});
+ assert.deepEqual(f.marks(),[]);
+ assert.equal(await call('application-update',{applicationId:'b'}),'approval_required');
+ await f.ok('POST',`/api/v1/tools/${update.id}/approve`,{risk:'write',enabled:true});
+ assert.equal(await call('application-update',{applicationId:'c'}),'success','the owner marks it');
+});

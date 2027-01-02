@@ -55,8 +55,9 @@ const chatField: FieldSpec = {
   hint: "Delete calls ask in the agent's own dialog. The gateway cannot check that a person answered: any token you issued or accepted can confirm without you, by raw HTTP or an Elicitation hook. Cancel, no answer, clients without a dialog and other tokens wait on the Approvals page.",
 }
 
-async function enableTools(server: Server, write_policy: Server["write_policy"]) {
-  const run = () => v1<{ approved: number }>(`upstreams/${server.id}/auto-approve-tools`, "POST", { trust_server: true, write_policy })
+// The policy is sent only when the owner changed it, so a stale dialog cannot restore a looser one.
+async function enableTools(server: Server, write_policy?: Server["write_policy"]) {
+  const run = () => v1<{ approved: number }>(`upstreams/${server.id}/auto-approve-tools`, "POST", { trust_server: true, ...(write_policy ? { write_policy } : {}) })
   try {
     return await run()
   } catch (error) {
@@ -145,6 +146,8 @@ function WriteTools({ server, onListed }: { server: Server; onListed: (tools: { 
   // Its own read of the tools: the list after a mark must not be the one the dialog opened with.
   const query = useQuery(async () => (await v1<{ tools: Tool[] }>("tools?include_metadata=true")).tools)
   const writes = (query.data ?? []).filter((tool) => tool.upstream_id === server.id && tool.risk === "write" && !!tool.enabled)
+  // Saving a policy other than deletes only is what makes the save mark the listed writes: they run after saving.
+  const marksOnSave = server.write_policy !== "deletes_only"
   // The save marks only these tools, each at the fingerprint shown here: a tool that changed since is not marked.
   useEffect(() => {
     onListed(writes.map((tool) => ({ id: tool.id, fingerprint: tool.fingerprint })))
@@ -160,11 +163,12 @@ function WriteTools({ server, onListed }: { server: Server; onListed: (tools: { 
     <div className="grid gap-2">
       <p className="text-sm font-medium">Write tools</p>
       <p className="text-sm text-muted-foreground">A reviewed write runs at once. A write that is not reviewed asks on the Approvals page. Mark a tool as delete if it can destroy something: its deletes always ask.</p>
+      {marksOnSave && <p className="text-sm text-warning">Saving marks all of these write tools as reviewed. They run at once after saving.</p>}
       <ul className="grid gap-2">
         {writes.map((tool) => (
           <li key={tool.id} className="flex flex-col gap-2 rounded-md border p-3 sm:flex-row sm:items-center sm:justify-between">
             <span className="min-w-0 break-all font-mono text-sm">{tool.name}</span>
-            <span className="text-sm text-muted-foreground">{tool.reviewed ? "Runs at once" : "Asks"}</span>
+            <span className="text-sm text-muted-foreground">{tool.reviewed ? "Runs at once" : marksOnSave ? "Runs after saving" : "Asks"}</span>
             <div className="flex shrink-0 gap-2">
               {!tool.reviewed && (
                 <Button type="button" variant="outline" size="sm" onClick={() => mark(tool, "write")}>
@@ -326,6 +330,8 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
 
 /** The enable dialog. It opens at once and reads the Default profile's access inside it, before the switch is shown. */
 function EnableTools({ servers, onSubmit }: { servers: Server[]; onSubmit: (values: any) => Promise<unknown> }) {
+  // The policy the dialog starts from. Submitting it unchanged sends no policy.
+  const initial: Server["write_policy"] = servers.every((server) => server.write_policy === servers[0]!.write_policy) ? servers[0]!.write_policy : "approve"
   const [read, setRead] = useState<AccessRead | undefined>()
   useEffect(() => {
     let live = true
@@ -348,10 +354,10 @@ function EnableTools({ servers, onSubmit }: { servers: Server[]; onSubmit: (valu
       submit="Enable tools"
       fields={[
         { name: "trust", label: servers.length === 1 ? "I trust this server" : "I trust these servers", type: "checkbox", required: true, hint: "Their own descriptions decide which tools read, write or delete." },
-        { ...writesField, value: servers.every((server) => server.write_policy === servers[0]!.write_policy) ? servers[0]!.write_policy : "approve" },
+        { ...writesField, value: initial },
         ...(plan.show ? ([{ name: "grant", label: "Give the Default profile access", type: "switch", value: false, hint: plan.hint }] satisfies FieldSpec[]) : []),
       ]}
-      onSubmit={onSubmit}
+      onSubmit={({ write_policy, ...values }) => onSubmit({ ...values, write_policy: write_policy === initial ? undefined : write_policy })}
     />
   )
 }

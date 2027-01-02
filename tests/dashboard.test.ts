@@ -964,13 +964,12 @@ test('Enable tools starts from the server policy, and a write that was not revie
     const id = row('SELECT id FROM upstream WHERE name=?', 'Notes').id;
 
     await page.getByText('Notes added with').waitFor();
-    // Adding with trust marked the tool reviewed. A write enabled by management is not review, so the test clears the mark.
-    hub.db.prepare("DELETE FROM settings WHERE key LIKE 'reviewed_tool:%'").run();
 
     // The owner sets deletes only in the edit dialog, which lists the write tools with their state.
     await menu('Notes', 'Edit');
     await writes().selectOption('deletes_only');
-    await dialog.getByText('Asks', {exact: true}).waitFor();
+    await dialog.getByText('Runs after saving', {exact: true}).waitFor();
+    await dialog.getByText('Saving marks all of these write tools as reviewed. They run at once after saving.').waitFor();
     await button('Save changes').click();
     await closed();
     assert.equal(hub.setting('writes_direct:' + id), 'true');

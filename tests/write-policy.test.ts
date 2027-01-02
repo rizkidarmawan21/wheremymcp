@@ -68,6 +68,8 @@ const expected={
 for(const policy of ['approve','deletes_only','allow'] as const)
  test(`write policy ${policy}: read, write and delete calls follow the matrix`,async t=>{
   const f=await fixture(t),call=await f.agent('matrix-'+policy);
+  // The owner reviews the write before deletes only: the switch itself marks nothing.
+  if(policy==='deletes_only')await f.ok('POST',`/api/v1/tools/${f.toolNamed('application-update').id}/approve`,{risk:'write',enabled:true});
   if(policy!=='approve')await setPolicy(f,policy);
   assert.equal((await f.upstream()).upstream.write_policy,policy);
   for(const [name,outcome] of Object.entries(expected[policy]))assert.equal(await call(name,{applicationId:`${policy}-${name}`}),outcome,`${policy} ${name}`);
@@ -76,6 +78,7 @@ for(const policy of ['approve','deletes_only','allow'] as const)
 
 test('under deletes only a write the owner has not reviewed asks, and a review at an old fingerprint does not count',async t=>{
  const f=await fixture(t),call=await f.agent('unreviewed');
+ await f.ok('POST',`/api/v1/tools/${f.toolNamed('application-update').id}/approve`,{risk:'write',enabled:true});
  await setPolicy(f,'deletes_only');
  assert.equal(await call('application-update',{applicationId:'a'}),'success');
  // A write enabled by management is not review: the owner's mark is gone, as after a management change.
