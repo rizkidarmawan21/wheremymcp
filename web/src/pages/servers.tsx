@@ -579,7 +579,7 @@ export function ServersPage() {
                               {serverAddress(server)}
                             </p>
                             {server.grant_required && (
-                              <p className="mt-1 max-w-[16rem] text-xs leading-snug whitespace-normal text-warning">
+                              <p className="mt-1 max-w-[16rem] text-xs leading-snug whitespace-normal wrap-anywhere text-warning">
                                 {server.grant_reason === "import" ? "Imported. " : "URL or account changed by management. "}
                                 Its tools need your grant under Profiles.
                                 {server.managed_changes?.length ? showHidden(` Was ${server.managed_changes.map((change) => `${change.field} ${change.from}`).join(", ")}.`) : ""}

@@ -158,7 +158,9 @@ function WaitingCalls() {
                     </dl>
                     {done === "rejected" || done === "withdrawn" ? (
                       <p className="text-sm text-muted-foreground">{done === "withdrawn" ? "Withdrawn. The agent cannot use this approval." : "Rejected."}</p>
-                    ) : !listed.has(id) && !done ? (
+                    ) : !listed.has(id) ? (
+                      // Not listed any more: it expired or was decided elsewhere, even if it was approved on this page.
+                      // Right after Approve the list still holds the request, so Withdraw shows until the next refresh says otherwise.
                       <p className="text-sm text-muted-foreground">No longer waiting. It expired or was decided elsewhere.</p>
                     ) : call.changed && !done ? (
                       <div className="flex flex-wrap justify-end gap-2">
