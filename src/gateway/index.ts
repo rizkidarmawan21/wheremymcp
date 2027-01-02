@@ -356,7 +356,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   if(chat!==chatWas){setChatConfirm(hub,u.id,chat);audit('upstream.chat_confirm',u.id,'success',chat?'on':'off');}
   // An approval was given for the old endpoint, account or command.
   if(rebound||allowedChanged)hub.db.prepare('DELETE FROM approval WHERE tool_id IN (SELECT id FROM tool WHERE upstream_id=?)').run(u.id);
-  audit('upstream.update',u.id);if(mode!==before){audit('upstream.write_policy',u.id,'success',mode);endWaiting(u.id);}if(allowedChanged&&(allowed as string[]).length)audit('upstream.private_exception',u.id,'success','exact_ip_allowlist');
+  audit('upstream.update',u.id,'success',urlChanged||connectionChanged?'endpoint_or_account':undefined);if(mode!==before){audit('upstream.write_policy',u.id,'success',mode);endWaiting(u.id);}if(allowedChanged&&(allowed as string[]).length)audit('upstream.private_exception',u.id,'success','exact_ip_allowlist');
   return {upstream:publicUpstream(getUpstream(u.id),req)};
  });
  // The clients that can use this server and lack the owner's mark, plus those marked by an accept. A management client never appears.
@@ -374,7 +374,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   setChatConfirm(hub,u.id,false);setGrantRequired(hub,u.id,false);clearManagedChanges(hub,u.id);
   hub.db.prepare('DELETE FROM upstream WHERE id=?').run(u.id);
   hub.db.prepare('DELETE FROM settings WHERE key IN (?,?)').run(`import_requires_refresh:${u.id}`,`import_pending:${u.id}`);
-  breakers.delete(u.id);audit('upstream.delete',u.id);return {deleted:true};
+  breakers.delete(u.id);hub.audit({action:'upstream.delete',resource:u.id,principal:'owner',label:u.name});return {deleted:true};
  });
  app.get('/api/v1/tools',{preHandler:requireOwner},async req=>{
   if((req.query as any).limit===undefined)return {tools:(hub.db.prepare('SELECT tool.*,upstream.connection_id,upstream.name AS upstream_name,upstream.status AS upstream_status FROM tool JOIN upstream ON upstream.id=tool.upstream_id ORDER BY gateway_name').all() as ToolRow[]).map(row=>({...parseTool(row),reviewed:reviewed(hub,row)}))};

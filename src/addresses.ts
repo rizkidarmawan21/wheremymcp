@@ -95,7 +95,11 @@ function recordSeen(hub: Hub, id: string, ip: string, now: number): void {
   if (known) {
     if (now - known.last_seen < seenWriteIntervalMs) return;
     known.last_seen = now;
-  } else seen.push({ ip, first_seen: now, last_seen: now });
+  } else {
+    seen.push({ ip, first_seen: now, last_seen: now });
+    // Audited for the Telegram alerts, which report an address the token was not used from before.
+    hub.audit({ principal: id, action: 'client.ip_new', resource: id, outcome: 'success', detail: `ip:${ip}` });
+  }
   seen.sort((a, b) => b.last_seen - a.last_seen);
   hub.setSetting(`client_seen:${id}`, JSON.stringify(seen.slice(0, maxSeenAddresses)));
 }

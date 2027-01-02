@@ -80,7 +80,8 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
         hub.db.prepare('DELETE FROM approval WHERE client_id IN (SELECT id FROM client WHERE profile_id=?)').run(id);
         hub.db.prepare('UPDATE client SET profile_id=? WHERE profile_id=?').run(replacement,id);
       }
-      hub.db.prepare('DELETE FROM profile WHERE id=?').run(id);hub.audit({principal:'owner',action:'profile.delete',resource:id});
+      const label=hub.db.prepare('SELECT name FROM profile WHERE id=?').pluck().get(id) as string|undefined;
+      hub.db.prepare('DELETE FROM profile WHERE id=?').run(id);hub.audit({principal:'owner',action:'profile.delete',resource:id,label});
     })();return {ok:true};
   });
   app.get('/api/v1/clients',route,async()=>({clients:hub.db.prepare(`SELECT ${clientColumns} FROM client ORDER BY created_at`).all().map(publicClient)}));
@@ -172,7 +173,7 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
     enabled_tools:hub.db.prepare("SELECT count(*) FROM tool t JOIN upstream u ON u.id=t.upstream_id WHERE t.enabled=1 AND t.approved_fingerprint=t.fingerprint AND u.status='active'").pluck().get(),
     grants:hub.db.prepare("SELECT count(*) FROM profile_grant g JOIN tool t ON t.id=g.tool_id JOIN upstream u ON u.id=t.upstream_id WHERE t.enabled=1 AND t.approved_fingerprint=t.fingerprint AND u.status='active' AND g.action_class=t.risk AND g.connection_id IS u.connection_id").pluck().get(),
     active_clients:hub.db.prepare("SELECT count(*) FROM client WHERE status='active' AND (expires_at IS NULL OR expires_at>?)").pluck().get(Date.now())});
-  app.get('/api/v1/overview',route,async(request)=>{const recent=(hub.db.prepare('SELECT * FROM audit_event ORDER BY ts DESC LIMIT 12').all() as any[]).map(e=>parseDetail(e));redactForDelegated(request,recent);return {counts:counts(),emergency_stop:hub.setting('emergency_stop')==='true',recent_events:recent};});
+  app.get('/api/v1/overview',route,async(request)=>{const recent=(hub.db.prepare('SELECT * FROM audit_event ORDER BY ts DESC LIMIT 12').all() as any[]).map(e=>parseDetail(e));redactForDelegated(request,recent);return {counts:counts(),emergency_stop:hub.setting('emergency_stop')==='true',recent_events:recent,alerts_failed_at:isDelegated(request)?null:(Number(hub.setting('alerts:failed_at'))||null)};});
   app.get('/api/v1/overview/activity',route,async(request)=>{
     const {days,tz_offset}=z.object({days:z.coerce.number().int().min(1).max(90).default(14),tz_offset:z.coerce.number().int().min(-840).max(840).default(0)}).strict().parse(request.query);
     // tz_offset follows Date.getTimezoneOffset(): minutes to add to local time to reach UTC.

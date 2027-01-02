@@ -11,7 +11,8 @@ import { LEGACY_GATEWAY_NAME, gatewayToolName } from './names.js';
 import { admitAddress } from './addresses.js';
 
 export type OwnerGuard = preHandlerHookHandler;
-export interface AuditInput { principal?: string; action: string; resource?: string; outcome?: string; detail?: string; latency_ms?: number; }
+// label is the name of an item being removed, for alerts only: it is never stored in the audit log.
+export interface AuditInput { principal?: string; action: string; resource?: string; outcome?: string; detail?: string; latency_ms?: number; label?: string; }
 export interface ClientRow { id: string; name: string; kind: string; profile_id: string; status: string; expires_at: number | null; last_used: number | null; management_scopes: string; }
 export function hashToken(value: string): string { return createHash('sha256').update(value).digest('hex'); }
 export function httpError(statusCode: number, message: string): Error & {statusCode:number} { return Object.assign(new Error(message), { statusCode }); }
@@ -152,6 +153,8 @@ export class Hub {
   readonly key: Buffer;
   readonly config: HubConfig;
   readonly dbPath: string;
+  // Sees each audit row after it is written. Set by alerts.ts; a throw here never reaches the action.
+  auditSink?: (event: AuditInput)=>void;
   resolveConnectionCredential?: (id:string)=>Promise<{secret?:string;access_token?:string}>;
   nativeTools?: (connectionId:string)=>Promise<Array<{name:string;description:string;inputSchema:Record<string,unknown>;annotations?:Record<string,unknown>}>>;
   nativeCall?: (connectionId:string,name:string,args:Record<string,unknown>,signal?:AbortSignal)=>Promise<{content:Array<{type:'text';text:string}>}>;
@@ -240,6 +243,7 @@ export class Hub {
     const account=this.db.prepare('SELECT c.id,c.alias FROM connection c LEFT JOIN upstream u ON u.connection_id=c.id LEFT JOIN tool t ON t.upstream_id=u.id WHERE t.id=? OR c.id=? LIMIT 1').get(event.resource||'',event.resource||'') as {id:string;alias:string}|undefined;
     const detail=JSON.stringify({code:code(event.detail,''),...(profile?{profile_id:profile}:{}),...(account?{account_id:account.id,account_alias:account.alias}:{})});
     this.db.prepare('INSERT INTO audit_event(id,ts,principal,action,resource,outcome,detail,latency_ms,profile_id,account_id,account_alias) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(randomUUID(),Date.now(),code(event.principal,'system'),code(event.action,'unknown'),code(event.resource,''),code(event.outcome,'ok'),detail,event.latency_ms ?? null,profile??null,account?.id??null,account?.alias??null);
+    try { this.auditSink?.(event); } catch {}
   }
 
   withAuditPrincipal<T>(principal:string,work:()=>T):T { return this.auditPrincipal.run(principal,work); }
