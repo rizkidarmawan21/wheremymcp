@@ -42,7 +42,12 @@ const writesField: FieldSpec = {
     { value: "deletes_only", label: "Ask for deletes only" },
     { value: "allow", label: "Run everything" },
   ],
-  hint: "A write can also destroy: stop, redeploy or overwrite. Check each tool's class under Tools. Run everything also runs deletes at once, without the Approvals page or a chat dialog.",
+  hint: (values) => (
+    <>
+      A write can also destroy: stop, redeploy or overwrite. Check each tool's class under Tools. Run everything also runs deletes at once, without the Approvals page or a chat dialog.
+      {values.write_policy === "deletes_only" && " Under deletes only, a write asks until you review it under Edit."}
+    </>
+  ),
 }
 
 const chatField: FieldSpec = {
@@ -142,12 +147,10 @@ const jsonFields = (fields: FieldSpec[]): FieldSpec[] => {
  * same data the Form submits, so the existing handlers do the rest.
  */
 /** The write tools of a server that run without asking under "Ask for deletes only". Each can be marked as a delete. */
-function WriteTools({ server, onListed }: { server: Server; onListed: (tools: { id: string; fingerprint: string }[]) => void }) {
+function WriteTools({ server, marksOnSave, onListed }: { server: Server; marksOnSave: boolean; onListed: (tools: { id: string; fingerprint: string }[]) => void }) {
   // Its own read of the tools: the list after a mark must not be the one the dialog opened with.
   const query = useQuery(async () => (await v1<{ tools: Tool[] }>("tools?include_metadata=true")).tools)
   const writes = (query.data ?? []).filter((tool) => tool.upstream_id === server.id && tool.risk === "write" && !!tool.enabled)
-  // Saving a policy other than deletes only is what makes the save mark the listed writes: they run after saving.
-  const marksOnSave = server.write_policy !== "deletes_only"
   // The save marks only these tools, each at the fingerprint shown here: a tool that changed since is not marked.
   useEffect(() => {
     onListed(writes.map((tool) => ({ id: tool.id, fingerprint: tool.fingerprint })))
@@ -166,10 +169,10 @@ function WriteTools({ server, onListed }: { server: Server; onListed: (tools: { 
       {marksOnSave && <p className="text-sm text-warning">Saving marks all of these write tools as reviewed. They run at once after saving.</p>}
       <ul className="grid gap-2">
         {writes.map((tool) => (
-          <li key={tool.id} className="flex flex-col gap-2 rounded-md border p-3 sm:flex-row sm:items-center sm:justify-between">
+          <li key={tool.id} className="flex flex-col gap-2 rounded-md border p-3">
             <span className="min-w-0 break-all font-mono text-sm">{tool.name}</span>
             <span className="text-sm text-muted-foreground">{tool.reviewed ? "Runs at once" : marksOnSave ? "Runs after saving" : "Asks"}</span>
-            <div className="flex shrink-0 gap-2">
+            <div className="flex flex-wrap gap-2">
               {!tool.reviewed && (
                 <Button type="button" variant="outline" size="sm" onClick={() => mark(tool, "write")}>
                   Mark reviewed
@@ -318,7 +321,7 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
       >
         {(values) =>
           server && values.write_policy === "deletes_only" ? (
-            <WriteTools server={server} onListed={(tools) => (listed.current = tools)} />
+            <WriteTools server={server} marksOnSave={server.write_policy !== "deletes_only" && !editEffect(server, values).rebound} onListed={(tools) => (listed.current = tools)} />
           ) : server && values.chat_confirm && (values.write_policy ?? "approve") === "approve" ? (
             <ChatConfirmClients server={server} />
           ) : null

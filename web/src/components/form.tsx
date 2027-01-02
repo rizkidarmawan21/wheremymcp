@@ -17,7 +17,8 @@ export interface FieldSpec {
   label: string
   /** `list` splits on commas and lines; `lines` keeps each line exactly as typed. */
   type?: "text" | "url" | "password" | "number" | "json" | "code" | "list" | "lines" | "select" | "checkbox" | "switch" | "datetime-local"
-  hint?: ReactNode
+  /** A hint may depend on the values of the form, so it can be a function of them. */
+  hint?: ReactNode | ((values: Record<string, unknown>) => ReactNode)
   value?: unknown
   required?: boolean
   placeholder?: string
@@ -145,7 +146,7 @@ export function Form({
             onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
               set(field.name, event.target.value),
           }
-          const hint = field.hint && <FieldDescription id={`${id}-hint`}>{field.hint}</FieldDescription>
+          const hint = field.hint && <FieldDescription id={`${id}-hint`}>{typeof field.hint === "function" ? field.hint(values) : field.hint}</FieldDescription>
           if (field.type === "checkbox" || field.type === "switch") {
             const Control = field.type === "checkbox" ? Checkbox : Switch
             return (
