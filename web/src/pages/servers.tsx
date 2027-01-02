@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { MoreHorizontalIcon, PlusIcon, ServerIcon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -141,12 +141,17 @@ const jsonFields = (fields: FieldSpec[]): FieldSpec[] => {
  * same data the Form submits, so the existing handlers do the rest.
  */
 /** The write tools of a server that run without asking under "Ask for deletes only". Each can be marked as a delete. */
-function WriteTools({ server }: { server: Server }) {
+function WriteTools({ server, onListed }: { server: Server; onListed: (tools: { id: string; fingerprint: string }[]) => void }) {
   // Its own read of the tools: the list after a mark must not be the one the dialog opened with.
-  const query = useQuery(async () => (await v1<{ tools: Tool[] }>("tools")).tools)
+  const query = useQuery(async () => (await v1<{ tools: Tool[] }>("tools?include_metadata=true")).tools)
   const writes = (query.data ?? []).filter((tool) => tool.upstream_id === server.id && tool.risk === "write" && !!tool.enabled)
+  // The save marks only these tools, each at the fingerprint shown here: a tool that changed since is not marked.
+  useEffect(() => {
+    onListed(writes.map((tool) => ({ id: tool.id, fingerprint: tool.fingerprint })))
+  }, [query.data])
+  // The fingerprint sent is the one shown, so a tool that changed since is refused, not marked.
   const mark = (tool: Tool) => attempt(async () => {
-    await v1(`tools/${tool.id}/approve`, "POST", { risk: "delete", enabled: true })
+    await v1(`tools/${tool.id}/approve`, "POST", { risk: "delete", enabled: true, fingerprint: tool.fingerprint })
     await query.reload()
   })
   if (query.loading && !query.data) return <p className="text-sm text-muted-foreground">Loading tools.</p>
@@ -259,8 +264,10 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
     setValues((previous) => ({ ...previous, ...draftOf(result.spec), ...(result.spec.name ? { name: result.spec.name } : {}) }))
   }
 
+  // The tools listed in the write tools of this form, as the owner saw them when the save was made.
+  const listed = useRef<{ id: string; fingerprint: string }[]>([])
   async function submitForm(data: Record<string, unknown>) {
-    if (mode === "form") return onSubmit(data)
+    if (mode === "form") return onSubmit(server && data.write_policy === "deletes_only" ? { ...data, reviewed_tools: listed.current } : data)
     const { config, ...rest } = data
     if (!String(config ?? "").trim()) throw new Error("Paste the server JSON first.")
     const result = parseServerJson(String(config), { name: String(rest.name ?? ""), stored, expect })
@@ -299,7 +306,7 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
       >
         {(values) =>
           server && values.write_policy === "deletes_only" ? (
-            <WriteTools server={server} />
+            <WriteTools server={server} onListed={(tools) => (listed.current = tools)} />
           ) : server && values.chat_confirm && (values.write_policy ?? "approve") === "approve" ? (
             <ChatConfirmClients server={server} />
           ) : null
@@ -503,7 +510,7 @@ export function ServersPage() {
           submit="Save changes"
           server={server}
           fields={[...fields(server), { ...writesField, value: server.write_policy }, { ...chatField, value: server.chat_confirm }]}
-          onSubmit={async ({ write_policy, chat_confirm, ...data }) => {
+          onSubmit={async ({ write_policy, chat_confirm, reviewed_tools, ...data }) => {
             // Without a password field the launch did not change, and sending it would ask for one.
             const relaunched = "password" in data
             if (relaunched) data.env = parseEnv(data.env, server.launch?.env)
@@ -517,6 +524,7 @@ export function ServersPage() {
               ...changed,
               ...(sendsWritePolicy(server, policy, moved) ? { write_policy: policy } : {}),
               ...(chat_confirm === server.chat_confirm ? {} : { chat_confirm }),
+              ...(reviewed_tools ? { reviewed_tools } : {}),
             })
             close()
             const paused = server.status !== "disabled" && (moved || ("allowed_private_ips" in data && JSON.stringify(data.allowed_private_ips) !== JSON.stringify(server.allowed_private_ips)))

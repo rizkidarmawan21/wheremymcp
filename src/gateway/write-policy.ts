@@ -20,9 +20,14 @@ export function setWritePolicy(hub:Hub,upstreamId:string,policy:WritePolicy):voi
 }
 export const markReviewed=(hub:Hub,tool:{id:string;fingerprint:string}):void=>hub.setSetting(reviewKey(tool.id),tool.fingerprint);
 export const reviewed=(hub:Hub,tool:{id:string;fingerprint:string}):boolean=>hub.setting(reviewKey(tool.id))===tool.fingerprint;
-// The owner confirms the enabled tools of a server as they are now, when the owner sets the mode in the dashboard.
-export function markEnabledReviewed(hub:Hub,upstreamId:string):void{
- for(const tool of hub.db.prepare('SELECT id,fingerprint FROM tool WHERE upstream_id=? AND enabled=1').all(upstreamId) as {id:string;fingerprint:string}[])markReviewed(hub,tool);
+export const unmarkReviewed=(hub:Hub,toolId:string):void=>{hub.db.prepare('DELETE FROM settings WHERE key=?').run(reviewKey(toolId));};
+// The owner's switch to deletes only marks the tools listed in that save, each at the fingerprint the owner saw. A tool
+// that changed since, or is disabled, is not marked.
+export function markListed(hub:Hub,upstreamId:string,listed:{id:string;fingerprint:string}[]):void{
+ for(const item of listed){
+  const tool=hub.db.prepare('SELECT id,fingerprint FROM tool WHERE id=? AND upstream_id=? AND enabled=1').get(item.id,upstreamId) as {id:string;fingerprint:string}|undefined;
+  if(tool&&tool.fingerprint===item.fingerprint)markReviewed(hub,tool);
+ }
 }
 
 // Whether a call to this tool waits for the owner. Under 'deletes_only' a write runs only if the owner reviewed it;

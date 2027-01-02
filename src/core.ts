@@ -45,9 +45,15 @@ CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
 // server's endpoint, account, command or policy changes, or when the server or its connection is removed or re-signed.
 // Triggers keep that in the database, so no path of any release can leave it behind. See gateway/write-policy.ts.
 const policyTriggers = `
-CREATE TRIGGER IF NOT EXISTS writes_direct_policy_reset AFTER UPDATE OF write_policy ON upstream
-WHEN OLD.write_policy IS NOT NEW.write_policy
+DROP TRIGGER IF EXISTS writes_direct_policy_reset;
+-- Any write of the policy clears the mode, even the same value: an older release's 'ask' write must not leave it on.
+CREATE TRIGGER IF NOT EXISTS writes_direct_policy_update AFTER UPDATE OF write_policy ON upstream
 BEGIN DELETE FROM settings WHERE key='writes_direct:'||NEW.id; END;
+-- A tool that is disabled, or deleted, is no longer reviewed: re-enabling it does not bring the review back.
+CREATE TRIGGER IF NOT EXISTS writes_direct_tool_disabled AFTER UPDATE OF enabled ON tool
+WHEN NEW.enabled=0 BEGIN DELETE FROM settings WHERE key='reviewed_tool:'||NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS writes_direct_tool_delete BEFORE DELETE ON tool
+BEGIN DELETE FROM settings WHERE key='reviewed_tool:'||OLD.id; END;
 CREATE TRIGGER IF NOT EXISTS writes_direct_endpoint_reset AFTER UPDATE OF url,connection_id,launch ON upstream
 WHEN OLD.url IS NOT NEW.url OR OLD.connection_id IS NOT NEW.connection_id OR OLD.launch IS NOT NEW.launch
 BEGIN

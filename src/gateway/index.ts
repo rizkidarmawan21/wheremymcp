@@ -14,7 +14,7 @@ import {isStdio,launchSchema,launchSecrets,metadataSecrets,ProcessPool,redactSec
 import {gatewayToolName} from '../names.js';
 import {pendingApprovals,pendingLifetime,pendingMaxBytes,redactArguments,type PendingRequest} from './pending.js';
 import {safeReason,type Log} from '../log.js';
-import {writePolicyOf,setWritePolicy,needsApprovalFor,writesDirect,markReviewed,markEnabledReviewed,type WritePolicy} from './write-policy.js';
+import {writePolicyOf,setWritePolicy,needsApprovalFor,writesDirect,markReviewed,unmarkReviewed,markListed,type WritePolicy} from './write-policy.js';
 import {acceptedToken,chatConfirmOn,setChatConfirm,chatQuestions,questionText,questionLifetime,managementBucketFull,ownerToken,tokenOrigin,tokenVersion} from './chat-confirm.js';
 export {safeFetch,validateTarget} from './network.js';
 
@@ -60,6 +60,12 @@ function redact(value:unknown,secrets:string[]):unknown {
 // `context` is for the server log only, which tells apart the causes behind one message.
 function fail(code:string,statusCode=400,context?:{upstreamId:string;logReason?:string}):never {throw Object.assign(new Error(code),{statusCode},context);}
 // The write policy a request asks for: write_policy by name, or allow_writes as allow or approve (auto-approve).
+// The tools the owner saw when choosing deletes only, each with the fingerprint the owner saw.
+function reviewedList(b:Record<string,unknown>):{id:string;fingerprint:string}[]{
+ if(b.reviewed_tools===undefined)return [];
+ if(!Array.isArray(b.reviewed_tools)||b.reviewed_tools.length>500||b.reviewed_tools.some(item=>!item||typeof item!=='object'||typeof (item as {id?:unknown}).id!=='string'||typeof (item as {fingerprint?:unknown}).fingerprint!=='string'))fail('invalid_reviewed_tools');
+ return b.reviewed_tools as {id:string;fingerprint:string}[];
+}
 function requestedPolicy(b:Record<string,unknown>):WritePolicy|undefined{
  if(b.write_policy!==undefined){if(b.write_policy==='approve'||b.write_policy==='deletes_only'||b.write_policy==='allow')return b.write_policy;fail('invalid_write_policy');}
  if(b.allow_writes!==undefined){if(typeof b.allow_writes!=='boolean')fail('invalid_write_policy');return b.allow_writes?'allow':'approve';}
@@ -290,9 +296,9 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
     if(isDelegated(req)&&classified<order.indexOf(tool.risk))fail('owner_required_for_lower_risk',403);
     const risk=order[Math.max(classified,order.indexOf(tool.risk))]!;
     hub.db.prepare('UPDATE tool SET risk=?,enabled=1,approved_fingerprint=fingerprint,previous_metadata=NULL WHERE id=?').run(risk,tool.id);
-    hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);if(!isDelegated(req))markReviewed(hub,tool);riskCounts[risk as keyof typeof riskCounts]++;approved++;audit('tool.approve',tool.id,'success','trusted_server_annotations');
+    hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);if(isDelegated(req))unmarkReviewed(hub,tool.id);else markReviewed(hub,tool);riskCounts[risk as keyof typeof riskCounts]++;approved++;audit('tool.approve',tool.id,'success','trusted_server_annotations');
    }
-   if(policy!==undefined){const before=writePolicyOf(hub,current);setWritePolicy(hub,original.id,policy);if(policy==='deletes_only'&&!isDelegated(req))markEnabledReviewed(hub,original.id);if(policy!==before){audit('upstream.write_policy',original.id,'success',policy);endWaiting(original.id);}}
+   if(policy!==undefined){const before=writePolicyOf(hub,current);setWritePolicy(hub,original.id,policy);if(policy==='deletes_only'&&!isDelegated(req))setChatConfirm(hub,original.id,false);if(policy!==before){audit('upstream.write_policy',original.id,'success',policy);endWaiting(original.id);}}
    hub.db.prepare("UPDATE upstream SET status='active' WHERE id=?").run(original.id);audit('upstream.tools.auto_approve',original.id,'success','explicit_server_trust');
   })();return {approved,risk_counts:riskCounts};
  });
@@ -317,6 +323,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   if(isStdio(u.url)&&(urlChanged||allowedChanged||connectionChanged))fail('command_server_has_no_url');
   if(urlChanged||allowedChanged)try{await validateTarget(url,allowed as string[]);}catch{fail('invalid_or_blocked_target');}
   const requested=requestedPolicy(b);if(requested&&requested!=='approve'&&isDelegated(req))fail('owner_required_for_write_policy',403);
+  const listed=reviewedList(b);
   if(b.chat_confirm!==undefined&&isDelegated(req))fail('owner_required_for_chat_confirm',403);
   if(b.chat_confirm!==undefined&&typeof b.chat_confirm!=='boolean')fail('invalid_chat_confirm');
   const launchChanged=b.command!==undefined||b.args!==undefined||b.env!==undefined;if(launchChanged&&!isStdio(u.url))fail('http_server_has_no_command');
@@ -328,7 +335,9 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   const status=u.status==='disabled'?'disabled':rebound||allowedChanged?'registered':getUpstream(u.id).status;
   assertDelegation(hub,req);
   hub.db.prepare('UPDATE upstream SET name=?,url=?,connection_id=?,status=?,allowed_private_ips=?,timeout_ms=? WHERE id=?').run(name,url,connectionId??null,status,JSON.stringify(allowed),timeout,u.id);
-  setWritePolicy(hub,u.id,mode);if(mode==='deletes_only'&&!rebound)markEnabledReviewed(hub,u.id);
+  setWritePolicy(hub,u.id,mode);
+  // Only the owner's switch to deletes only marks tools, and only the ones listed in this save.
+  if(!isDelegated(req)&&requested==='deletes_only'&&before!=='deletes_only'&&!rebound)markListed(hub,u.id,listed);
   // A management change of endpoint or account leaves the profiles' grants behind, so a repointed server gets no calls until the owner grants it again.
   if(isDelegated(req)&&(name!==u.name||urlChanged||connectionChanged)){
     const accountName=(id:string|null)=>id?(hub.db.prepare('SELECT alias FROM connection WHERE id=?').pluck().get(id) as string|undefined)??'(removed)':'none';
@@ -380,7 +389,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   // The reviewer approves the version it saw. A refresh since then changed the metadata, so the review must be repeated.
   if(b.fingerprint!==undefined&&b.fingerprint!==tool.fingerprint)fail('tool_changed_since_review',409);
   const order:string[]=['read','write','delete'];if(isDelegated(req)&&order.indexOf(String(b.risk))<Math.max(order.indexOf(tool.risk),order.indexOf(classifyRisk(tool.name,JSON.parse(tool.annotations)))))fail('owner_required_for_lower_risk',403);
-  hub.db.prepare('UPDATE tool SET risk=?,enabled=?,approved_fingerprint=fingerprint,previous_metadata=NULL WHERE id=?').run(b.risk,b.enabled?1:0,tool.id);hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);if(!isDelegated(req))markReviewed(hub,tool);audit('tool.approve',tool.id);return {tool:parseTool(getTool(tool.id))};});
+  hub.db.prepare('UPDATE tool SET risk=?,enabled=?,approved_fingerprint=fingerprint,previous_metadata=NULL WHERE id=?').run(b.risk,b.enabled?1:0,tool.id);hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);if(!isDelegated(req)&&b.enabled===true)markReviewed(hub,tool);else unmarkReviewed(hub,tool.id);audit('tool.approve',tool.id);return {tool:parseTool(getTool(tool.id))};});
  app.post('/api/v1/approvals',{preHandler:requireOwner},async req=>{ownerOnly(req);const b=body(req);if(typeof b.client_id!=='string'||typeof b.tool_id!=='string'||!b.arguments||typeof b.arguments!=='object'||Array.isArray(b.arguments))fail('invalid_approval');const tool=getTool(b.tool_id);const c=hub.db.prepare('SELECT * FROM client WHERE id=?').get(b.client_id) as ClientRow|undefined;if(!c)fail('invalid_client');const u=authorization(c,tool);if(!needsApprovalFor(hub,tool,u))fail('approval_not_required');const schema=JSON.parse(tool.input_schema),validate=compileSchema(schema);if(!validate(b.arguments)){const given=b.arguments as Record<string,unknown>,missing=(Array.isArray(schema.required)?schema.required as string[]:[]).filter(name=>!Object.hasOwn(given,name));fail(missing.length?`Missing required arguments: ${missing.join(', ')}`.slice(0,500):`The arguments do not match the tool schema: ${(validate.errors??[]).slice(0,3).map(error=>`${error.instancePath||'/'} ${error.message}`).join('; ')}`.slice(0,500));}const ttl=Number(b.ttl_seconds??120);if(!Number.isInteger(ttl)||ttl<1||ttl>300)fail('invalid_approval_ttl');const id=randomUUID();hub.db.prepare('INSERT INTO approval VALUES(?,?,?,?,?,NULL)').run(id,c.id,tool.id,argumentHash(b.arguments),Date.now()+ttl*1000);pending.remove(requestKey(c.id,tool.id,argumentHash(b.arguments)));audit('approval.create',id);return {approval_id:id};});
 
  const pending=pendingApprovals(hub),questions=chatQuestions(hub);
