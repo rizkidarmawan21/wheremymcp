@@ -11,7 +11,8 @@ import {managementBucketFull,tokenOrigin} from './gateway/chat-confirm.js';
 type Scope='read'|'write'|'delete';
 type CredentialSource='client'|'legacy';
 type Manager={id:string;name:string;scopes:string;token_hash:string;status:string;expires_at:number|null;source:CredentialSource};
-type Dispatch={id:string;hash:string;scope:Scope;method:HTTPMethods;url:string;source:CredentialSource;approved?:boolean};
+// ip is the address of the outer request. The injected request always comes from loopback, so alerts read it here.
+type Dispatch={id:string;hash:string;scope:Scope;method:HTTPMethods;url:string;source:CredentialSource;approved?:boolean;ip?:string};
 // Owner REST accepts delegation only through an exact one-use in-process ticket, never a management bearer header.
 const dispatchTickets=new Map<string,Dispatch>();
 const dispatchRequests=new WeakMap<FastifyRequest,Dispatch>();
@@ -56,6 +57,8 @@ export function isManagementDispatch(hub:Hub,request:FastifyRequest):boolean{
  authorize(hub,context);dispatchRequests.set(request,context);return true;
 }
 export function isDelegated(request:FastifyRequest):boolean{return dispatchRequests.has(request);}
+/** The address of the caller behind a delegated call, or undefined for any other request. */
+export function dispatchedIp(request:FastifyRequest):string|undefined{return dispatchRequests.get(request)?.ip;}
 /** The client whose token made a delegated call, so creation and rotation can inherit its address list. */
 export function delegatingClientId(request:FastifyRequest):string|undefined{return dispatchRequests.get(request)?.id;}
 export function withManagementAudit<T>(hub:Hub,request:FastifyRequest,work:()=>T):T{
@@ -207,7 +210,7 @@ export async function callManagementTool(app:FastifyInstance,hub:Hub,req:Fastify
    approved=true;hub.audit({principal:'management:'+manager.id,action:'management.approval.use',resource:taken.targetId??operation.name,detail:operation.name});
   }
   const ticket=randomBytes(32).toString('base64url');
-  dispatchTickets.set(ticket,{id:manager.id,hash:manager.token_hash,scope:operation.scope,method:operation.method,url,source,approved});
+  dispatchTickets.set(ticket,{id:manager.id,hash:manager.token_hash,scope:operation.scope,method:operation.method,url,source,approved,ip:req.ip});
   let result;
   try{result=await app.inject({method:operation.method,url,headers:{host:new URL(hub.config.origin).host,'x-wheremymcp-dispatch':ticket},...(body===undefined?{}:{payload:body as Record<string,unknown>})});}finally{dispatchTickets.delete(ticket);}
   const payload=result.json();

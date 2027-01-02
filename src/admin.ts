@@ -157,7 +157,7 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
   });
   app.post('/api/v1/emergency-stop',route,async(request)=>{const body=z.object({enabled:z.boolean()}).strict().parse(request.body);hub.setSetting('emergency_stop',String(body.enabled));if(body.enabled){hub.db.prepare('DELETE FROM approval').run();pendingApprovals(hub).clearWaiting();chatQuestions(hub).clear();clearManagementApprovals(hub);}hub.audit({principal:'owner',action:'emergency_stop.update',detail:body.enabled?'enabled':'disabled'});return {enabled:body.enabled};});
   // The address of a refused token stays with the owner; a management reader sees that the refusal happened.
-  const redactForDelegated=(request:any,events:any[])=>{if(isDelegated(request))for(const event of events)if(event.action==='client.ip_refused')event.detail='';};
+  const redactForDelegated=(request:any,events:any[])=>{if(isDelegated(request))for(const event of events)if(event.action==='client.ip_refused'||event.action==='client.ip_new')event.detail='';};
   app.get('/api/v1/audit',route,async(request)=>{
     const q=z.object({limit:z.coerce.number().int().min(1).max(500).default(100),cursor:z.string().max(256).optional(),before:z.coerce.number().int().optional(),from:z.coerce.number().int().optional(),to:z.coerce.number().int().optional(),action:z.string().max(160).optional(),outcome:z.string().max(160).optional(),principal:z.string().max(160).optional(),resource:z.string().max(160).optional(),profile_id:z.string().uuid().optional(),account_id:z.string().uuid().optional(),account_alias:z.string().max(80).optional()}).parse(request.query);
     const where:string[]=[],values:(string|number)[]=[];

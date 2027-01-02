@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,randomUUID} from 'node:crypto';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -10,21 +10,24 @@ import {loadConfig} from '../src/config.js';
 import {createApp} from '../src/app.js';
 import {exportConfig} from '../src/backup.js';
 import {AlertChannel,alertsFor,attachAlerts,clean} from '../src/alerts.js';
+import {callManagementTool} from '../src/management.js';
 
 const password='Alerts-test-password-123!';
 const token='123456789:AAFakeTokenOnlyForTests_0123456789';
 const chatId='-1009876543210';
 
 // Every outbound call goes to this stub. The real Telegram API is never reached.
-function stub(status=200){
+type Reply=number|'hang'|{status:number;body:string};
+function stub(status:Reply=200){
  const calls:{url:string;body:any}[]=[];
- let next:number|'hang'=status;
+ let next:Reply=status;
  const fetcher=async(input:string|URL|Request,init?:RequestInit)=>{
   calls.push({url:String(input),body:JSON.parse(String(init?.body??'{}'))});
   if(next==='hang')return new Promise<Response>(()=>{});
-  return new Response('{}',{status:next});
+  if(typeof next==='number')return new Response('{}',{status:next});
+  return new Response(next.body,{status:next.status});
  };
- return {calls,fetcher,set:(value:number|'hang')=>{next=value;}};
+ return {calls,fetcher,set:(value:Reply)=>{next=value;}};
 }
 const until=async(check:()=>boolean,label:string)=>{for(let i=0;i<400;i++){if(check())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail('timed out: '+label);};
 
@@ -242,4 +245,154 @@ test('a delete that runs directly or is approved is alerted; a read or write app
  assert.ok(text.includes('Server: Dokploy'),text);
  assert.ok(text.includes('Tool: app-delete'),text);
  assert.ok(!text.includes('app-read'),text);
+});
+
+async function manager(f:any,name:string,scopes:string[]){
+ const made=await f.owner('POST','/api/v1/clients',{name,kind:'codex',profile_id:f.defaultProfile,management_scopes:scopes,password});
+ assert.equal(made.statusCode,201,made.body);
+ return made.json();
+}
+const caller=(token:string,ip:string)=>({headers:{authorization:'Bearer '+token},ip}) as any;
+
+test('held alerts are listed one line each, split under 4096 characters, and leave the list only once sent', async t=>{
+ const s=stub();const f=await fixture(t,s.fetcher);
+ await enable(f,s,true,{token,chat_id:chatId});
+ for(let i=0;i<120;i++)f.hub.audit({principal:'owner',action:'emergency_stop.update',detail:'enabled'});
+ await until(()=>s.calls.length>=1,'first message');
+ await new Promise(resolve=>setTimeout(resolve,20));
+ assert.equal(s.calls.length,1,'one sent, the rest held');
+ (f.channel as any).flushSummary(Date.now()+11*60_000);
+ await until(()=>s.calls.length>=3,'summary messages');
+ await new Promise(resolve=>setTimeout(resolve,20));
+ const summaries=s.calls.slice(1).map(c=>c.body.text as string);
+ for(const text of summaries)assert.ok(text.length<=4096,`message of ${text.length} characters`);
+ const lines=summaries.flatMap(text=>text.split('\n').filter(line=>line.startsWith('- ')));
+ assert.equal(lines.length,119);
+ assert.ok(lines.every(line=>line.includes('Time: ')&&line.includes('IP: ')));
+ // Sent, so they leave the list: a later summary has nothing to say.
+ const before=s.calls.length;
+ (f.channel as any).flushSummary(Date.now()+22*60_000);
+ await new Promise(resolve=>setTimeout(resolve,20));
+ assert.equal(s.calls.length,before);
+});
+
+test('a summary that fails keeps its lines for the next one', async t=>{
+ const s=stub();const f=await fixture(t,s.fetcher);
+ await enable(f,s,true,{token,chat_id:chatId});
+ s.set(500);
+ for(let i=0;i<3;i++)f.hub.audit({principal:'owner',action:'emergency_stop.update',detail:'enabled'});
+ await until(()=>f.hub.db.prepare("SELECT count(*) FROM audit_event WHERE action='alert.failed'").pluck().get()===1,'first failure');
+ (f.channel as any).flushSummary(Date.now()+11*60_000);
+ await until(()=>f.hub.db.prepare("SELECT count(*) FROM audit_event WHERE action='alert.failed'").pluck().get()===2,'summary failure');
+ s.set(200);
+ (f.channel as any).flushSummary(Date.now()+22*60_000);
+ await until(()=>s.calls.some(c=>String(c.body.text).startsWith('wheremymcp: alerts held back')),'summary delivered');
+ const summary=s.calls.find(c=>String(c.body.text).startsWith('wheremymcp: alerts held back'))!.body.text as string;
+ assert.equal(summary.split('\n').filter(line=>line.startsWith('- ')).length,2);
+});
+
+test('turning alerts off or changing the chat tells the old chat first; an unchanged save tells no one', async t=>{
+ const s=stub();const f=await fixture(t,s.fetcher);
+ await enable(f,s,true,{token,chat_id:chatId});
+ const off=await f.owner('PUT','/api/v1/alerts',{enabled:false,password});
+ assert.equal(off.statusCode,200,off.body);
+ // The notice is awaited before the save returns.
+ assert.equal(s.calls.length,1);
+ assert.equal(s.calls[0]!.body.chat_id,chatId);
+ assert.ok(s.calls[0]!.body.text.startsWith('wheremymcp: alerts turned off'));
+ s.calls.length=0;
+ (f.channel as any).sent.clear(); // the per-kind minute applies to settings messages too
+ const again=await f.owner('PUT','/api/v1/alerts',{enabled:true,password});
+ assert.equal(again.statusCode,200,again.body);
+ await until(()=>s.calls.length===1,'settings message after re-enable');
+ s.calls.length=0;
+ (f.channel as any).sent.clear();
+ const moved=await f.owner('PUT','/api/v1/alerts',{enabled:true,telegram:{token,chat_id:'-1001111111111'},password});
+ assert.equal(moved.statusCode,200,moved.body);
+ assert.equal(s.calls[0]!.body.chat_id,chatId);
+ assert.ok(s.calls[0]!.body.text.startsWith('wheremymcp: this chat no longer receives alerts'));
+ await until(()=>s.calls.length===2,'settings message to the new chat');
+ assert.equal(s.calls[1]!.body.chat_id,'-1001111111111');
+ s.calls.length=0;
+ (f.channel as any).sent.clear();
+ await f.owner('PUT','/api/v1/alerts',{enabled:true,telegram:{token,chat_id:'-1001111111111'},password});
+ await until(()=>s.calls.length===1,'same target saved again');
+ assert.ok(s.calls.every(c=>!String(c.body.text).includes('no longer receives')&&!String(c.body.text).includes('turned off')));
+});
+
+test('a refused message waits for the owner to dismiss it or a test message to get through; retry_after is honoured', async t=>{
+ let mode:'ok'|'429'|'500'='ok';const times:number[]=[];
+ const fetcher=async()=>{times.push(Date.now());
+  // One 429, then success: a second 429 would leave a retry running into the next step of the test.
+  if(mode==='429'){mode='ok';return new Response(JSON.stringify({ok:false,parameters:{retry_after:1}}),{status:429});}
+  if(mode==='500')return new Response('{}',{status:500});
+  return new Response('{}',{status:200});};
+ const f=await fixture(t,fetcher);
+ assert.equal((await f.owner('PUT','/api/v1/alerts',{enabled:true,telegram:{token,chat_id:chatId},password})).statusCode,200);
+ await until(()=>times.length>=1,'settings message');
+ times.length=0;
+ mode='429';
+ f.hub.audit({principal:'owner',action:'emergency_stop.update',detail:'enabled'});
+ await until(()=>times.length===2,'retry after 429');
+ assert.ok(times[1]!-times[0]!>=900,`waited ${times[1]!-times[0]!} ms`);
+ mode='500';
+ times.length=0;
+ (f.channel as any).sent.clear();
+ f.hub.audit({principal:'owner',action:'emergency_stop.update',detail:'enabled'});
+ await until(()=>f.hub.setting('alerts:failed_at')!==undefined,'failure recorded');
+ const failed=(await f.owner('GET','/api/v1/overview')).json();
+ assert.equal(typeof failed.alerts_failed_at,'number');
+ // A later good message does not clear the warning.
+ mode='ok';
+ (f.channel as any).sent.clear();
+ f.hub.audit({principal:'owner',action:'emergency_stop.update',detail:'disabled'});
+  await until(()=>times.length>=4,'good message sent');
+ await new Promise(resolve=>setTimeout(resolve,20));
+ assert.equal(typeof (await f.owner('GET','/api/v1/overview')).json().alerts_failed_at,'number');
+ assert.equal((await f.owner('POST','/api/v1/alerts/failure/dismiss',{})).statusCode,200);
+ assert.equal((await f.owner('GET','/api/v1/overview')).json().alerts_failed_at,null);
+});
+
+test('a rolled-back audit row sends no alert', async t=>{
+ const s=stub();const f=await fixture(t,s.fetcher);
+ await enable(f,s,true,{token,chat_id:chatId});
+ s.calls.length=0;
+ assert.throws(()=>f.hub.db.transaction(()=>{
+  f.hub.audit({principal:'owner',action:'emergency_stop.update',detail:'enabled'});
+  throw new Error('rollback');
+ })(),/rollback/);
+ await new Promise(resolve=>setTimeout(resolve,30));
+ assert.equal(s.calls.length,0);
+ f.hub.audit({principal:'owner',action:'emergency_stop.update',detail:'enabled'});
+ await until(()=>s.calls.length===1,'committed row sends');
+});
+
+test('a management action alert names the caller address, not the loopback of the inner request', async t=>{
+ const s=stub();const f=await fixture(t,s.fetcher);
+ await enable(f,s,true,{token,chat_id:chatId});
+ const made=await manager(f,'Manager',['read','write']);
+ const upstreamId=randomUUID();
+ f.hub.db.prepare("INSERT INTO upstream(id,name,url,status,created_at) VALUES(?,'Docs','https://example.invalid/mcp','active',0)").run(upstreamId);
+ s.calls.length=0;
+ const result=await callManagementTool(f.app,f.hub,caller(made.token,'198.51.100.9'),'wheremymcp_manage_server_disable',{id:upstreamId},'client');
+ assert.notEqual(result.isError,true,JSON.stringify(result));
+ // The token's first use from this address sends its own message during the same call, so the disable is found by its title.
+ await until(()=>s.calls.some(c=>String(c.body.text).startsWith('wheremymcp: Server disabled')),'disable alert');
+ const text=s.calls.map(c=>c.body.text as string).find(t=>t.startsWith('wheremymcp: Server disabled'))!;
+ assert.ok(text.includes('\nIP: 198.51.100.9'),text);
+});
+
+test('a delegated audit read shows no address for a new or refused token, as the owner sees them', async t=>{
+ const s=stub();const f=await fixture(t,s.fetcher);
+ const agent=(await f.owner('POST','/api/v1/clients',{name:'Laptop',kind:'codex',profile_id:f.defaultProfile,password})).json().client.id as string;
+ const made=await manager(f,'Reader',['read']);
+ f.hub.audit({principal:agent,action:'client.ip_new',resource:agent,outcome:'success',detail:'ip:203.0.113.77'});
+ f.hub.audit({principal:agent,action:'client.ip_refused',resource:agent,outcome:'deny',detail:'ip:203.0.113.78'});
+ const delegated=await callManagementTool(f.app,f.hub,caller(made.token,'198.51.100.9'),'wheremymcp_manage_audit_list',{limit:100},'client');
+ assert.notEqual(delegated.isError,true,JSON.stringify(delegated));
+ const delegatedText=JSON.stringify(delegated);
+ assert.ok(delegatedText.includes('client.ip_new'),delegatedText);
+ assert.ok(!delegatedText.includes('203.0.113.77')&&!delegatedText.includes('203.0.113.78'),delegatedText);
+ const owner=await f.owner('GET','/api/v1/audit?limit=100');
+ assert.ok(owner.body.includes('203.0.113.77')&&owner.body.includes('203.0.113.78'));
 });

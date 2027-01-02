@@ -15,7 +15,7 @@ import { registerGateway, maxTools } from './gateway/index.js';
 import { createLog, requestId, type Sink } from './log.js';
 import { registerAlerts, requestIp } from './alerts.js';
 import { registerOperations } from './backup.js';
-import {registerManagement,managementApiGuard,isManagementDispatch,withManagementAudit} from './management.js';
+import {registerManagement,managementApiGuard,isManagementDispatch,withManagementAudit,dispatchedIp} from './management.js';
 
 export async function createApp(hub:Hub,sink?:Sink){
   const log=createLog(sink);
@@ -39,7 +39,7 @@ export async function createApp(hub:Hub,sink?:Sink){
     dropped=0;
   });
   // Injection starts a new async context; bind the manager principal when the delegated handler runs.
-  app.addHook('onRoute',options=>{const handler=options.handler;options.handler=function(request,reply){return requestIp.run(request.ip,()=>requestId.run(request.id,()=>withManagementAudit(hub,request,()=>handler.call(this,request,reply))));};});
+  app.addHook('onRoute',options=>{const handler=options.handler;options.handler=function(request,reply){return requestIp.run(dispatchedIp(request)??request.ip,()=>requestId.run(request.id,()=>withManagementAudit(hub,request,()=>handler.call(this,request,reply))));};});
   await app.register(cookie);
   await app.register(rateLimit,{global:true,max:300,timeWindow:'1 minute',keyGenerator:req=>req.ip,cache:10000});
   const expected=new URL(config.origin);const hosts=new Set([expected.host]);

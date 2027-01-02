@@ -242,8 +242,16 @@ export class Hub {
     const profile=(this.db.prepare('SELECT profile_id FROM client WHERE id=?').get(event.principal||'') as {profile_id:string}|undefined)?.profile_id;
     const account=this.db.prepare('SELECT c.id,c.alias FROM connection c LEFT JOIN upstream u ON u.connection_id=c.id LEFT JOIN tool t ON t.upstream_id=u.id WHERE t.id=? OR c.id=? LIMIT 1').get(event.resource||'',event.resource||'') as {id:string;alias:string}|undefined;
     const detail=JSON.stringify({code:code(event.detail,''),...(profile?{profile_id:profile}:{}),...(account?{account_id:account.id,account_alias:account.alias}:{})});
-    this.db.prepare('INSERT INTO audit_event(id,ts,principal,action,resource,outcome,detail,latency_ms,profile_id,account_id,account_alias) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(randomUUID(),Date.now(),code(event.principal,'system'),code(event.action,'unknown'),code(event.resource,''),code(event.outcome,'ok'),detail,event.latency_ms ?? null,profile??null,account?.id??null,account?.alias??null);
-    try { this.auditSink?.(event); } catch {}
+    const id = randomUUID();
+    this.db.prepare('INSERT INTO audit_event(id,ts,principal,action,resource,outcome,detail,latency_ms,profile_id,account_id,account_alias) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id,Date.now(),code(event.principal,'system'),code(event.action,'unknown'),code(event.resource,''),code(event.outcome,'ok'),detail,event.latency_ms ?? null,profile??null,account?.id??null,account?.alias??null);
+    // After the outermost transaction commits: a rolled-back row is not in the table, so it sends nothing.
+    if (this.auditSink) queueMicrotask(() => this.deliverAudit(id, event));
+  }
+
+  private deliverAudit(id: string, event: AuditInput): void {
+    try {
+      if (this.db.open && this.db.prepare('SELECT 1 FROM audit_event WHERE id=?').pluck().get(id)) this.auditSink?.(event);
+    } catch { /* an alert never reaches the action that was audited */ }
   }
 
   withAuditPrincipal<T>(principal:string,work:()=>T):T { return this.auditPrincipal.run(principal,work); }
