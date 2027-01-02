@@ -41,6 +41,30 @@ CREATE TABLE skill(id TEXT PRIMARY KEY,name TEXT NOT NULL,source TEXT NOT NULL,d
 CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
 `;
 
+// Settings that say 'deletes only' (writes_direct:<server>) or a tool review (reviewed_tool:<tool>) go stale when the
+// server's endpoint, account, command or policy changes, or when the server or its connection is removed or re-signed.
+// Triggers keep that in the database, so no path of any release can leave it behind. See gateway/write-policy.ts.
+const policyTriggers = `
+CREATE TRIGGER IF NOT EXISTS writes_direct_policy_reset AFTER UPDATE OF write_policy ON upstream
+WHEN OLD.write_policy IS NOT NEW.write_policy
+BEGIN DELETE FROM settings WHERE key='writes_direct:'||NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS writes_direct_endpoint_reset AFTER UPDATE OF url,connection_id,launch ON upstream
+WHEN OLD.url IS NOT NEW.url OR OLD.connection_id IS NOT NEW.connection_id OR OLD.launch IS NOT NEW.launch
+BEGIN
+  DELETE FROM settings WHERE key='writes_direct:'||NEW.id OR key IN (SELECT 'reviewed_tool:'||id FROM tool WHERE upstream_id=NEW.id);
+END;
+CREATE TRIGGER IF NOT EXISTS writes_direct_upstream_delete BEFORE DELETE ON upstream
+BEGIN
+  DELETE FROM settings WHERE key='writes_direct:'||OLD.id OR key IN (SELECT 'reviewed_tool:'||id FROM tool WHERE upstream_id=OLD.id);
+END;
+CREATE TRIGGER IF NOT EXISTS writes_direct_connection_reset AFTER UPDATE OF alias,config,status ON connection
+WHEN OLD.alias IS NOT NEW.alias OR OLD.config IS NOT NEW.config OR OLD.status IS NOT NEW.status
+BEGIN
+  DELETE FROM settings WHERE key IN (SELECT 'writes_direct:'||id FROM upstream WHERE connection_id=NEW.id)
+    OR key IN (SELECT 'reviewed_tool:'||t.id FROM tool t JOIN upstream u ON u.id=t.upstream_id WHERE u.connection_id=NEW.id);
+END;
+`;
+
 type Migration = { version: number; up: (db: Database.Database) => void };
 const migrations: Migration[] = [
   { version: 1, up: db => {
@@ -158,6 +182,8 @@ export class Hub {
         version = migration.version;
       }
       if (version !== SCHEMA_VERSION) throw new Error('Database migration ledger is incomplete; restore a compatible backup');
+      // Created at every start with IF NOT EXISTS, so they also fire for writes made by an older release on this file.
+      this.db.exec(policyTriggers);
       const check = this.db.pragma('quick_check', { simple: true });
       if (check !== 'ok') throw new Error('Database integrity check failed');
       if (dbPath !== ':memory:') chmodSync(dbPath, 0o600);

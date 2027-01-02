@@ -10,7 +10,7 @@ export interface Server {
   allowed_private_ips: string[]
   timeout_ms: number
   created_at: number
-  write_policy: "approve" | "allow"
+  write_policy: "approve" | "deletes_only" | "allow"
   chat_confirm: boolean
   /** True after management changed its URL or account: its tools need a grant from the owner again. */
   grant_required?: boolean

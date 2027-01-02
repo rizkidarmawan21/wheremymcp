@@ -47,10 +47,11 @@ test('a pause also turns off Confirm deletes in chat when the server had it on',
 });
 
 test('the save sends write_policy only when the owner changed the switch or the save moved the server', () => {
-  assert.equal(sendsWritePolicy(remote, true, false), false, 'a stale form with allow must not restore or repeat a policy');
-  assert.equal(sendsWritePolicy(remote, false, false), true, 'turning the switch off is an owner change');
-  assert.equal(sendsWritePolicy(remote, true, true), true, 'a moved server sends the switch it shows');
-  assert.equal(sendsWritePolicy({...remote, write_policy: 'approve'}, false, false), false);
+  assert.equal(sendsWritePolicy(remote, 'allow', false), false, 'a stale form with allow must not restore or repeat a policy');
+  assert.equal(sendsWritePolicy(remote, 'approve', false), true, 'changing the policy is an owner change');
+  assert.equal(sendsWritePolicy(remote, 'allow', true), true, 'a moved server sends the policy it shows');
+  assert.equal(sendsWritePolicy({...remote, write_policy: 'approve'}, 'approve', false), false);
+  assert.equal(sendsWritePolicy({...remote, write_policy: 'approve'}, 'deletes_only', false), true, 'ask for deletes only is a change too');
 });
 
 test('the enable dialog always starts the switch off and says what turning it on adds', () => {

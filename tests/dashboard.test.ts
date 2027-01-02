@@ -64,7 +64,7 @@ test('owner manages accounts, servers, tools, access and clients through the rea
     await dialog.getByLabel('Account', {exact: true}).selectOption(connection.id);
     await dialog.getByLabel('Private IP addresses to allow').fill('10.0.0.0/8');
     await dialog.getByLabel('I trust this server: enable its tools now').click();
-    assert.equal(await dialog.getByLabel('Let write and delete tools run without asking').count(), 0);
+    assert.equal(await dialog.getByLabel('Write policy', {exact: true}).count(), 0);
     await button('Add server').click();
     await dialog.getByRole('alert').waitFor();
     assert.equal(count('SELECT count(*) FROM upstream'), 0, 'An IP range must be refused');
@@ -160,7 +160,7 @@ test('owner manages accounts, servers, tools, access and clients through the rea
 
     await view('servers');
     await menu('Local notes', 'Edit');
-    await dialog.getByLabel('Let write and delete tools run without asking').click();
+    await dialog.getByLabel('Write policy', {exact: true}).selectOption('allow');
     await button('Save changes').click();
     await closed();
     assert.equal(row('SELECT write_policy FROM upstream WHERE id=?', server.id).write_policy, 'allow');
@@ -745,7 +745,7 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
   const dialog = page.getByRole('dialog');
   const button = (name: string) => dialog.getByRole('button', {name, exact: true});
   const closed = () => dialog.waitFor({state: 'hidden'});
-  const writes = () => dialog.getByLabel('Let write and delete tools run without asking', {exact: true});
+  const writes = () => dialog.getByLabel('Write policy', {exact: true});
   const grantSwitch = () => dialog.getByLabel('Give the Default profile access', {exact: true});
   const policy = () => row('SELECT write_policy,status FROM upstream WHERE name=?', 'Notes');
   const account = () => dialog.getByLabel('Account', {exact: true});
@@ -787,7 +787,7 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
 
     // Direct runs on.
     await menu('Notes', 'Edit');
-    await writes().click();
+    await writes().selectOption('allow');
     await button('Save changes').click();
     await closed();
     assert.equal(policy().write_policy, 'allow');
@@ -798,7 +798,7 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
     await dialog.getByText('Saving pauses this server').waitFor();
     await account().selectOption(connection.id);
     assert.equal(await dialog.getByText('Saving pauses this server').count(), 0, 'A reverted edit pauses nothing');
-    assert.equal(await writes().isChecked(), true, 'A reverted edit keeps the switch on');
+    assert.equal(await writes().inputValue(), 'allow', 'A reverted edit keeps the policy on');
     await button('Save changes').click();
     await closed();
     assert.deepEqual({...policy()}, {write_policy: 'allow', status: 'active'});
@@ -817,13 +817,12 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
     // An account change pauses the server and resets direct runs; the form says so before the save. An earlier switch
     // of this dialog (off, then on again) does not carry allow to the new account.
     await menu('Notes', 'Edit');
-    await writes().click();
-    await writes().click();
-    assert.equal(await writes().isChecked(), true);
+    await writes().selectOption('allow');
+    assert.equal(await writes().inputValue(), 'allow');
     await account().selectOption('');
-    await dialog.getByText('This edit turns off "Let write and delete tools run without asking". After you enable its tools again, they need approval.').waitFor();
+    await dialog.getByText('This edit resets the write policy to "Ask for writes and deletes". After you enable its tools again, they need approval.').waitFor();
     await dialog.getByText('Saving pauses this server').waitFor();
-    assert.equal(await writes().isChecked(), false, 'The switch must not look on while the save ends it off');
+    assert.equal(await writes().inputValue(), 'approve', 'The policy must not look allow while the save ends it');
     await shot('2-edit-resets-writes');
     await button('Save changes').click();
     await closed();
@@ -884,10 +883,10 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
     await ready(page, 'servers');
     await menu('Notes', 'Edit');
     assert.equal(await dialog.getByText('pauses the server').count(), 0, 'A disabled server is not said to be paused');
-    assert.equal(await writes().isChecked(), true);
+    assert.equal(await writes().inputValue(), 'allow');
     await account().selectOption('');
     await writes().waitFor({state: 'visible'});
-    assert.equal(await writes().isChecked(), false, 'The reset shows off before the save');
+    assert.equal(await writes().inputValue(), 'approve', 'The reset shows the approve policy before the save');
     assert.equal(await dialog.getByText('Saving pauses this server').count(), 0, 'A disabled server is not paused by a save');
     assert.equal(await chat().isDisabled(), true, 'Chat confirmation is locked while the save pauses it; it was already off');
     await button('Save changes').click();
