@@ -14,6 +14,7 @@ import {isStdio,launchSchema,launchSecrets,metadataSecrets,ProcessPool,redactSec
 import {gatewayToolName} from '../names.js';
 import {pendingApprovals,pendingLifetime,pendingMaxBytes,redactArguments,type PendingRequest} from './pending.js';
 import {safeReason,type Log} from '../log.js';
+import {writePolicyOf,setWritePolicy,needsApprovalFor,writesDirect,markReviewed,reviewed,unmarkReviewed,markListed,moveGrants,type WritePolicy} from './write-policy.js';
 import {acceptedToken,chatConfirmOn,setChatConfirm,chatQuestions,questionText,questionLifetime,managementBucketFull,ownerToken,tokenOrigin,tokenVersion} from './chat-confirm.js';
 export {safeFetch,validateTarget} from './network.js';
 
@@ -58,6 +59,18 @@ function redact(value:unknown,secrets:string[]):unknown {
 }
 // `context` is for the server log only, which tells apart the causes behind one message.
 function fail(code:string,statusCode=400,context?:{upstreamId:string;logReason?:string}):never {throw Object.assign(new Error(code),{statusCode},context);}
+// The write policy a request asks for: write_policy by name, or allow_writes as allow or approve (auto-approve).
+// The tools the owner saw when choosing deletes only, each with the fingerprint the owner saw.
+function reviewedList(b:Record<string,unknown>):{id:string;fingerprint:string}[]{
+ if(b.reviewed_tools===undefined)return [];
+ if(!Array.isArray(b.reviewed_tools)||b.reviewed_tools.length>500||b.reviewed_tools.some(item=>!item||typeof item!=='object'||typeof (item as {id?:unknown}).id!=='string'||typeof (item as {fingerprint?:unknown}).fingerprint!=='string'))fail('invalid_reviewed_tools');
+ return b.reviewed_tools as {id:string;fingerprint:string}[];
+}
+function requestedPolicy(b:Record<string,unknown>):WritePolicy|undefined{
+ if(b.write_policy!==undefined){if(b.write_policy==='approve'||b.write_policy==='deletes_only'||b.write_policy==='allow')return b.write_policy;fail('invalid_write_policy');}
+ if(b.allow_writes!==undefined){if(typeof b.allow_writes!=='boolean')fail('invalid_write_policy');return b.allow_writes?'allow':'approve';}
+ return undefined;
+}
 const callMessages={
  tool_unavailable:'This tool is unknown, disabled or not granted to this client. Reload the tool list; the owner can change access in the dashboard.',
  approval_required:'The owner must approve this exact call. Ask the owner to approve it under Approvals in the dashboard, then repeat the same call with the same arguments.',
@@ -81,8 +94,6 @@ export function classifyRisk(name:string,hints:Record<string,unknown>):'read'|'w
  const words=name.replace(/([a-z0-9])([A-Z])/g,'$1_$2').replace(/([A-Z])([A-Z][a-z])/g,'$1_$2').toLowerCase().split(/[_\-.:]+/);
  return words.some(word=>destructiveWords.has(word))?'delete':'write';
 }
-// Write and delete tools need approval unless the owner set the server to run them directly (D-014).
-const needsApproval=(risk:string,upstream:Upstream)=>risk!=='read'&&upstream.write_policy!=='allow';
 // An approval given from the page lasts long enough to tell the agent to repeat its call.
 const approvedLifetime=300_000;
 const maxCalls=32,maxServerCalls=8,breakerFailures=5,breakerPause=30_000;
@@ -110,7 +121,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
  app.addHook('onClose',()=>pool.shutdown());
  // Never returns values of environment variables; a management client sees no arguments either, since they can hold secrets.
  const publicUpstream=(u:Upstream,req:FastifyRequest)=>{
-  const {launch:sealed,...stored}=u,row={...stored,chat_confirm:chatConfirmOn(hub,u.id),grant_required:grantRequired(hub,u.id),grant_reason:grantReason(hub,u.id),managed_changes:managedChanges(hub,u.id)},allowed_private_ips=JSON.parse(u.allowed_private_ips) as string[];if(!sealed)return {...row,allowed_private_ips};
+  const {launch:sealed,...stored}=u,row={...stored,write_policy:writePolicyOf(hub,u),chat_confirm:chatConfirmOn(hub,u.id),grant_required:grantRequired(hub,u.id),grant_reason:grantReason(hub,u.id),managed_changes:managedChanges(hub,u.id)},allowed_private_ips=JSON.parse(u.allowed_private_ips) as string[];if(!sealed)return {...row,allowed_private_ips};
   const launch=launchOf(u);return {...row,allowed_private_ips,launch:isDelegated(req)?{command:launch.command}:{command:launch.command,args:launch.args,env:Object.keys(launch.env)}};
  };
  const sameBinding=(a:Upstream,b:Upstream)=>a.url===b.url&&a.connection_id===b.connection_id&&a.allowed_private_ips===b.allowed_private_ips&&(a.launch??null)===(b.launch??null);
@@ -265,9 +276,8 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
  });
  app.post('/api/v1/upstreams/:id/refresh',{preHandler:requireOwner},async req=>({tools_count:(await refresh(getUpstream(identifier(req)),req)).tools_count}));
  app.post('/api/v1/upstreams/:id/auto-approve-tools',{preHandler:requireOwner},async req=>{
-  const {trust_server,allow_writes}=body(req);if(trust_server!==true)fail('explicit_server_trust_required');
-  if(allow_writes!==undefined&&typeof allow_writes!=='boolean')fail('invalid_write_policy');
-  if(allow_writes&&isDelegated(req))fail('owner_required_for_write_policy',403);
+  const {trust_server}=body(req);if(trust_server!==true)fail('explicit_server_trust_required');
+  const policy=requestedPolicy(body(req));if(policy&&policy!=='approve'&&isDelegated(req))fail('owner_required_for_write_policy',403);
   const original=getUpstream(identifier(req));
   // A delegated caller cannot turn a server the owner disabled back on.
   if(original.status==='disabled'&&isDelegated(req))fail('owner_required_for_disabled_server',403);
@@ -281,12 +291,17 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
    const tools=hub.db.prepare('SELECT * FROM tool WHERE upstream_id=?').all(original.id) as ToolRow[];
    for(const tool of tools){
     if(!names.has(tool.name))continue;
-    const risk=classifyRisk(tool.name,JSON.parse(tool.annotations));
-    const order:string[]=['read','write','delete'];if(isDelegated(req)&&order.indexOf(risk)<order.indexOf(tool.risk))fail('owner_required_for_lower_risk',403);
+    // The class the owner raised stays: the classified one can only raise it. Management may not lower it.
+    const order:string[]=['read','write','delete'],classified=order.indexOf(classifyRisk(tool.name,JSON.parse(tool.annotations)));
+    if(isDelegated(req)&&classified<order.indexOf(tool.risk))fail('owner_required_for_lower_risk',403);
+    const risk=order[Math.max(classified,order.indexOf(tool.risk))]!;
+    if(!isDelegated(req))moveGrants(hub,tool,risk);
     hub.db.prepare('UPDATE tool SET risk=?,enabled=1,approved_fingerprint=fingerprint,previous_metadata=NULL WHERE id=?').run(risk,tool.id);
-    hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);riskCounts[risk]++;approved++;audit('tool.approve',tool.id,'success','trusted_server_annotations');
+    hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);
+    // Enabling in bulk is not a review: an owner's enable leaves the marks alone, and a delegated one removes them.
+    if(isDelegated(req))unmarkReviewed(hub,tool.id);riskCounts[risk as keyof typeof riskCounts]++;approved++;audit('tool.approve',tool.id,'success','trusted_server_annotations');
    }
-   if(allow_writes!==undefined){const policy=allow_writes?'allow':'approve';hub.db.prepare('UPDATE upstream SET write_policy=? WHERE id=?').run(policy,original.id);if(policy!==current.write_policy){audit('upstream.write_policy',original.id,'success',policy);endWaiting(original.id);}}
+   if(policy!==undefined){const before=writePolicyOf(hub,current);setWritePolicy(hub,original.id,policy);if(policy==='deletes_only'&&!isDelegated(req))setChatConfirm(hub,original.id,false);if(policy!==before){audit('upstream.write_policy',original.id,'success',policy);endWaiting(original.id);}}
    hub.db.prepare("UPDATE upstream SET status='active' WHERE id=?").run(original.id);audit('upstream.tools.auto_approve',original.id,'success','explicit_server_trust');
   })();return {approved,risk_counts:riskCounts};
  });
@@ -310,19 +325,22 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   if(u.url.startsWith('native://')?(urlChanged||allowedChanged||connectionChanged):false)fail('native_server_binding_is_fixed');
   if(isStdio(u.url)&&(urlChanged||allowedChanged||connectionChanged))fail('command_server_has_no_url');
   if(urlChanged||allowedChanged)try{await validateTarget(url,allowed as string[]);}catch{fail('invalid_or_blocked_target');}
-  if(b.write_policy!==undefined&&b.write_policy!=='approve'&&b.write_policy!=='allow')fail('invalid_write_policy');
-  if(b.write_policy==='allow'&&isDelegated(req))fail('owner_required_for_write_policy',403);
+  const requested=requestedPolicy(b);if(requested&&requested!=='approve'&&isDelegated(req))fail('owner_required_for_write_policy',403);
+  const listed=reviewedList(b);
   if(b.chat_confirm!==undefined&&isDelegated(req))fail('owner_required_for_chat_confirm',403);
   if(b.chat_confirm!==undefined&&typeof b.chat_confirm!=='boolean')fail('invalid_chat_confirm');
   const launchChanged=b.command!==undefined||b.args!==undefined||b.env!==undefined;if(launchChanged&&!isStdio(u.url))fail('http_server_has_no_command');
   const launch=launchChanged?hub.seal(JSON.stringify(await ownerLaunch(req,b,launchOf(u))),'launch:'+u.id):u.launch;
   const rebound=urlChanged||connectionChanged||launchChanged;
   // Trust covers one endpoint and account, or one command; a new one starts with approvals again.
-  const policy=b.write_policy??(rebound?'approve':u.write_policy);
+  const before=writePolicyOf(hub,u),mode:WritePolicy=requested??(rebound?'approve':before);
   // A disabled server stays disabled through an edit; only its owner enables it again.
   const status=u.status==='disabled'?'disabled':rebound||allowedChanged?'registered':getUpstream(u.id).status;
   assertDelegation(hub,req);
-  hub.db.prepare('UPDATE upstream SET name=?,url=?,connection_id=?,status=?,allowed_private_ips=?,timeout_ms=?,write_policy=? WHERE id=?').run(name,url,connectionId??null,status,JSON.stringify(allowed),timeout,policy,u.id);
+  hub.db.prepare('UPDATE upstream SET name=?,url=?,connection_id=?,status=?,allowed_private_ips=?,timeout_ms=? WHERE id=?').run(name,url,connectionId??null,status,JSON.stringify(allowed),timeout,u.id);
+  setWritePolicy(hub,u.id,mode);
+  // Only the owner's switch to deletes only marks tools, and only the ones listed in this save.
+  if(!isDelegated(req)&&requested==='deletes_only'&&before!=='deletes_only'&&!rebound)markListed(hub,u.id,listed);
   // A management change of endpoint or account leaves the profiles' grants behind, so a repointed server gets no calls until the owner grants it again.
   if(isDelegated(req)&&(name!==u.name||urlChanged||connectionChanged)){
     const accountName=(id:string|null)=>id?(hub.db.prepare('SELECT alias FROM connection WHERE id=?').pluck().get(id) as string|undefined)??'(removed)':'none';
@@ -334,11 +352,11 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   if(rebound)breakers.delete(u.id);
   // A new endpoint, account or command starts with the switch off, whatever the same request asks for. So does a name
   // a management client chose, since the owner reads it in the dialog.
-  const chatWas=chatConfirmOn(hub,u.id),chat=rebound||allowedChanged||(isDelegated(req)&&name!==u.name)?false:(b.chat_confirm as boolean|undefined)??chatWas;
+  const chatWas=chatConfirmOn(hub,u.id),chat=rebound||allowedChanged||mode==='deletes_only'||(isDelegated(req)&&name!==u.name)?false:(b.chat_confirm as boolean|undefined)??chatWas;
   if(chat!==chatWas){setChatConfirm(hub,u.id,chat);audit('upstream.chat_confirm',u.id,'success',chat?'on':'off');}
   // An approval was given for the old endpoint, account or command.
   if(rebound||allowedChanged)hub.db.prepare('DELETE FROM approval WHERE tool_id IN (SELECT id FROM tool WHERE upstream_id=?)').run(u.id);
-  audit('upstream.update',u.id);if(policy!==u.write_policy){audit('upstream.write_policy',u.id,'success',policy);endWaiting(u.id);}if(allowedChanged&&(allowed as string[]).length)audit('upstream.private_exception',u.id,'success','exact_ip_allowlist');
+  audit('upstream.update',u.id);if(mode!==before){audit('upstream.write_policy',u.id,'success',mode);endWaiting(u.id);}if(allowedChanged&&(allowed as string[]).length)audit('upstream.private_exception',u.id,'success','exact_ip_allowlist');
   return {upstream:publicUpstream(getUpstream(u.id),req)};
  });
  // The clients that can use this server and lack the owner's mark, plus those marked by an accept. A management client never appears.
@@ -359,7 +377,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   breakers.delete(u.id);audit('upstream.delete',u.id);return {deleted:true};
  });
  app.get('/api/v1/tools',{preHandler:requireOwner},async req=>{
-  if((req.query as any).limit===undefined)return {tools:(hub.db.prepare('SELECT tool.*,upstream.connection_id,upstream.name AS upstream_name,upstream.status AS upstream_status FROM tool JOIN upstream ON upstream.id=tool.upstream_id ORDER BY gateway_name').all() as ToolRow[]).map(parseTool)};
+  if((req.query as any).limit===undefined)return {tools:(hub.db.prepare('SELECT tool.*,upstream.connection_id,upstream.name AS upstream_name,upstream.status AS upstream_status FROM tool JOIN upstream ON upstream.id=tool.upstream_id ORDER BY gateway_name').all() as ToolRow[]).map(row=>({...parseTool(row),reviewed:reviewed(hub,row)}))};
   const q=z.object({limit:z.coerce.number().int().min(1).max(100),offset:z.coerce.number().int().min(0).max(100000).default(0),server_id:z.string().uuid().optional(),search:z.string().max(200).optional(),include_metadata:z.enum(['true','false']).default('false')}).strict().parse(req.query);
   const where:string[]=[],values:string[]=[];
   if(q.server_id){where.push('tool.upstream_id=?');values.push(q.server_id);}
@@ -374,8 +392,9 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   // The reviewer approves the version it saw. A refresh since then changed the metadata, so the review must be repeated.
   if(b.fingerprint!==undefined&&b.fingerprint!==tool.fingerprint)fail('tool_changed_since_review',409);
   const order:string[]=['read','write','delete'];if(isDelegated(req)&&order.indexOf(String(b.risk))<Math.max(order.indexOf(tool.risk),order.indexOf(classifyRisk(tool.name,JSON.parse(tool.annotations)))))fail('owner_required_for_lower_risk',403);
-  hub.db.prepare('UPDATE tool SET risk=?,enabled=?,approved_fingerprint=fingerprint,previous_metadata=NULL WHERE id=?').run(b.risk,b.enabled?1:0,tool.id);hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);audit('tool.approve',tool.id);return {tool:parseTool(getTool(tool.id))};});
- app.post('/api/v1/approvals',{preHandler:requireOwner},async req=>{ownerOnly(req);const b=body(req);if(typeof b.client_id!=='string'||typeof b.tool_id!=='string'||!b.arguments||typeof b.arguments!=='object'||Array.isArray(b.arguments))fail('invalid_approval');const tool=getTool(b.tool_id);const c=hub.db.prepare('SELECT * FROM client WHERE id=?').get(b.client_id) as ClientRow|undefined;if(!c)fail('invalid_client');const u=authorization(c,tool);if(!needsApproval(tool.risk,u))fail('approval_not_required');const schema=JSON.parse(tool.input_schema),validate=compileSchema(schema);if(!validate(b.arguments)){const given=b.arguments as Record<string,unknown>,missing=(Array.isArray(schema.required)?schema.required as string[]:[]).filter(name=>!Object.hasOwn(given,name));fail(missing.length?`Missing required arguments: ${missing.join(', ')}`.slice(0,500):`The arguments do not match the tool schema: ${(validate.errors??[]).slice(0,3).map(error=>`${error.instancePath||'/'} ${error.message}`).join('; ')}`.slice(0,500));}const ttl=Number(b.ttl_seconds??120);if(!Number.isInteger(ttl)||ttl<1||ttl>300)fail('invalid_approval_ttl');const id=randomUUID();hub.db.prepare('INSERT INTO approval VALUES(?,?,?,?,?,NULL)').run(id,c.id,tool.id,argumentHash(b.arguments),Date.now()+ttl*1000);pending.remove(requestKey(c.id,tool.id,argumentHash(b.arguments)));audit('approval.create',id);return {approval_id:id};});
+  if(!isDelegated(req))moveGrants(hub,tool,String(b.risk));
+  hub.db.prepare('UPDATE tool SET risk=?,enabled=?,approved_fingerprint=fingerprint,previous_metadata=NULL WHERE id=?').run(b.risk,b.enabled?1:0,tool.id);hub.db.prepare('DELETE FROM approval WHERE tool_id=?').run(tool.id);if(!isDelegated(req)&&b.enabled===true)markReviewed(hub,tool);else unmarkReviewed(hub,tool.id);audit('tool.approve',tool.id);return {tool:parseTool(getTool(tool.id))};});
+ app.post('/api/v1/approvals',{preHandler:requireOwner},async req=>{ownerOnly(req);const b=body(req);if(typeof b.client_id!=='string'||typeof b.tool_id!=='string'||!b.arguments||typeof b.arguments!=='object'||Array.isArray(b.arguments))fail('invalid_approval');const tool=getTool(b.tool_id);const c=hub.db.prepare('SELECT * FROM client WHERE id=?').get(b.client_id) as ClientRow|undefined;if(!c)fail('invalid_client');const u=authorization(c,tool);if(!needsApprovalFor(hub,tool,u))fail('approval_not_required');const schema=JSON.parse(tool.input_schema),validate=compileSchema(schema);if(!validate(b.arguments)){const given=b.arguments as Record<string,unknown>,missing=(Array.isArray(schema.required)?schema.required as string[]:[]).filter(name=>!Object.hasOwn(given,name));fail(missing.length?`Missing required arguments: ${missing.join(', ')}`.slice(0,500):`The arguments do not match the tool schema: ${(validate.errors??[]).slice(0,3).map(error=>`${error.instancePath||'/'} ${error.message}`).join('; ')}`.slice(0,500));}const ttl=Number(b.ttl_seconds??120);if(!Number.isInteger(ttl)||ttl<1||ttl>300)fail('invalid_approval_ttl');const id=randomUUID();hub.db.prepare('INSERT INTO approval VALUES(?,?,?,?,?,NULL)').run(id,c.id,tool.id,argumentHash(b.arguments),Date.now()+ttl*1000);pending.remove(requestKey(c.id,tool.id,argumentHash(b.arguments)));audit('approval.create',id);return {approval_id:id};});
 
  const pending=pendingApprovals(hub),questions=chatQuestions(hub);
  // A write policy change ends what waited under the old policy: unused approvals, waiting requests, open chat questions
@@ -392,7 +411,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
  function review(entry:PendingRequest){
   try{
    const client=hub.db.prepare('SELECT * FROM client WHERE id=?').get(entry.clientId) as ClientRow&{name:string},tool=getTool(entry.toolId),u=authorization(client,tool);
-   if(needsApproval(tool.risk,u)&&stampOf(client,tool,u)===entry.stamp)return {client,tool,u};
+   if(needsApprovalFor(hub,tool,u)&&stampOf(client,tool,u)===entry.stamp)return {client,tool,u};
   }catch{/* Access was withdrawn. */}
   pending.remove(entry.key);return undefined;
  }
@@ -427,7 +446,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
  }
  const freshClient=(id:string)=>hub.db.prepare('SELECT * FROM client WHERE id=?').get(id) as ClientRow&{token_hash?:string;management_scopes?:string};
  // Management clients keep the dashboard approval.
- const chatAllowed=(req:FastifyRequest,client:ClientRow,tool:ToolRow,u:Upstream)=>tool.risk==='delete'&&chatConfirmOn(hub,u.id)&&!isDelegated(req)&&ownerToken(hub,client.id,freshClient(client.id).token_hash)&&!JSON.parse(freshClient(client.id).management_scopes??'[]').length;
+ const chatAllowed=(req:FastifyRequest,client:ClientRow,tool:ToolRow,u:Upstream)=>tool.risk==='delete'&&chatConfirmOn(hub,u.id)&&!writesDirect(hub,u.id)&&!isDelegated(req)&&ownerToken(hub,client.id,freshClient(client.id).token_hash)&&!JSON.parse(freshClient(client.id).management_scopes??'[]').length;
  // A question for the client's dialog, about a call that already waits on the Approvals page.
  function ask(client:ClientRow,tool:ToolRow,u:Upstream,key:string):InputRequiredResult|undefined{
   const entry=pending.find(key);if(!entry||entry.rejected||entry.redacted||entry.chatClosed)return undefined;
@@ -495,8 +514,8 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
    }
    // Any chat answer other than accept never runs the call: not after the question was dropped, not under allow, not with an approval.
    const answerAction=(chat.answer as {action?:unknown}|undefined)?.action;
-   if(replied&&!chatStamp&&answerAction!=='accept')throw needsApproval(row.risk,server)?blocked(c,row,server,args,incomingToken):new CallError('approval_required','The owner runs this server\'s tools directly, so a chat answer does not decide the call. Repeat the call.');
-   if(needsApproval(row.risk,server)&&typeof approval!=='string'&&!chatStamp&&!approvedExists(c.id,row.id,hash)){
+   if(replied&&!chatStamp&&answerAction!=='accept')throw needsApprovalFor(hub,row,server)?blocked(c,row,server,args,incomingToken):new CallError('approval_required','The owner runs this server\'s tools directly, so a chat answer does not decide the call. Repeat the call.');
+   if(needsApprovalFor(hub,row,server)&&typeof approval!=='string'&&!chatStamp&&!approvedExists(c.id,row.id,hash)){
     const refusal=blocked(c,row,server,args,incomingToken);
     const question=inChat&&!replied&&chat.capable?ask(c,row,server,key):undefined;
     if(question)return question;
@@ -510,7 +529,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
    const signal=AbortSignal.any([cancel,revoked.signal,deadline.signal]);
    const execute=async(call:()=>Promise<CallToolResult>,known:string[]):Promise<CallToolResult>=>{
     secrets.push(...known);const fresh=authorization(hub.requireClient(req),row);signal.throwIfAborted();
-    if(needsApproval(row.risk,fresh)){
+    if(needsApprovalFor(hub,row,fresh)){
      if(chatStamp&&!mine.cancelled&&chatAllowed(req,c,row,fresh)&&chatStamp===stampOf(freshClient(c.id),row,fresh)&&!pending.find(key)?.rejected){
       // An approval given on the page for the same call is used up too, so it cannot run it a second time.
       consumeApproval(c.id,row.id,hash,undefined);pending.remove(key);audit('approval.use',row.id,'success','approved_in_chat',c.id);

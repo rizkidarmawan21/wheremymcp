@@ -64,7 +64,7 @@ test('owner manages accounts, servers, tools, access and clients through the rea
     await dialog.getByLabel('Account', {exact: true}).selectOption(connection.id);
     await dialog.getByLabel('Private IP addresses to allow').fill('10.0.0.0/8');
     await dialog.getByLabel('I trust this server: enable its tools now').click();
-    assert.equal(await dialog.getByLabel('Let write and delete tools run without asking').count(), 0);
+    assert.equal(await dialog.getByLabel('Write policy', {exact: true}).count(), 0);
     await button('Add server').click();
     await dialog.getByRole('alert').waitFor();
     assert.equal(count('SELECT count(*) FROM upstream'), 0, 'An IP range must be refused');
@@ -160,7 +160,7 @@ test('owner manages accounts, servers, tools, access and clients through the rea
 
     await view('servers');
     await menu('Local notes', 'Edit');
-    await dialog.getByLabel('Let write and delete tools run without asking').click();
+    await dialog.getByLabel('Write policy', {exact: true}).selectOption('allow');
     await button('Save changes').click();
     await closed();
     assert.equal(row('SELECT write_policy FROM upstream WHERE id=?', server.id).write_policy, 'allow');
@@ -745,7 +745,7 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
   const dialog = page.getByRole('dialog');
   const button = (name: string) => dialog.getByRole('button', {name, exact: true});
   const closed = () => dialog.waitFor({state: 'hidden'});
-  const writes = () => dialog.getByLabel('Let write and delete tools run without asking', {exact: true});
+  const writes = () => dialog.getByLabel('Write policy', {exact: true});
   const grantSwitch = () => dialog.getByLabel('Give the Default profile access', {exact: true});
   const policy = () => row('SELECT write_policy,status FROM upstream WHERE name=?', 'Notes');
   const account = () => dialog.getByLabel('Account', {exact: true});
@@ -787,7 +787,7 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
 
     // Direct runs on.
     await menu('Notes', 'Edit');
-    await writes().click();
+    await writes().selectOption('allow');
     await button('Save changes').click();
     await closed();
     assert.equal(policy().write_policy, 'allow');
@@ -798,7 +798,7 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
     await dialog.getByText('Saving pauses this server').waitFor();
     await account().selectOption(connection.id);
     assert.equal(await dialog.getByText('Saving pauses this server').count(), 0, 'A reverted edit pauses nothing');
-    assert.equal(await writes().isChecked(), true, 'A reverted edit keeps the switch on');
+    assert.equal(await writes().inputValue(), 'allow', 'A reverted edit keeps the policy on');
     await button('Save changes').click();
     await closed();
     assert.deepEqual({...policy()}, {write_policy: 'allow', status: 'active'});
@@ -817,13 +817,12 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
     // An account change pauses the server and resets direct runs; the form says so before the save. An earlier switch
     // of this dialog (off, then on again) does not carry allow to the new account.
     await menu('Notes', 'Edit');
-    await writes().click();
-    await writes().click();
-    assert.equal(await writes().isChecked(), true);
+    await writes().selectOption('allow');
+    assert.equal(await writes().inputValue(), 'allow');
     await account().selectOption('');
-    await dialog.getByText('This edit turns off "Let write and delete tools run without asking". After you enable its tools again, they need approval.').waitFor();
+    await dialog.getByText('This edit resets the write policy to "Ask for writes and deletes". After you enable its tools again, they need approval.').waitFor();
     await dialog.getByText('Saving pauses this server').waitFor();
-    assert.equal(await writes().isChecked(), false, 'The switch must not look on while the save ends it off');
+    assert.equal(await writes().inputValue(), 'approve', 'The policy must not look allow while the save ends it');
     await shot('2-edit-resets-writes');
     await button('Save changes').click();
     await closed();
@@ -884,10 +883,10 @@ test('a paused server says so, an edit that ends direct runs shows it before sav
     await ready(page, 'servers');
     await menu('Notes', 'Edit');
     assert.equal(await dialog.getByText('pauses the server').count(), 0, 'A disabled server is not said to be paused');
-    assert.equal(await writes().isChecked(), true);
+    assert.equal(await writes().inputValue(), 'allow');
     await account().selectOption('');
     await writes().waitFor({state: 'visible'});
-    assert.equal(await writes().isChecked(), false, 'The reset shows off before the save');
+    assert.equal(await writes().inputValue(), 'approve', 'The reset shows the approve policy before the save');
     assert.equal(await dialog.getByText('Saving pauses this server').count(), 0, 'A disabled server is not paused by a save');
     assert.equal(await chat().isDisabled(), true, 'Chat confirmation is locked while the save pauses it; it was already off');
     await button('Save changes').click();
@@ -935,5 +934,168 @@ test('a server added without trust gets the Default switch, off, and enabling it
     await closed();
     await page.getByText(/tools? enabled\./).waitFor();
     assert.ok(count('SELECT count(*) FROM profile_grant') > 0, 'Turning the switch on grants the Default profile the enabled tools');
+  } finally { await app.stop(); }
+});
+
+test('Enable tools starts from the server policy, and a write that was not reviewed asks until the owner marks it', {timeout: 120_000}, async () => {
+  const app = await startDashboard([{name: 'append', description: 'Append a reviewed note', inputSchema: {type: 'object', properties: {text: {type: 'string'}}, required: ['text'], additionalProperties: false}}]);
+  const {page, hub, row, view, menu} = app;
+  const dialog = page.getByRole('dialog');
+  const button = (name: string) => dialog.getByRole('button', {name, exact: true});
+  const closed = () => dialog.waitFor({state: 'hidden'});
+  const writes = () => dialog.getByLabel('Write policy', {exact: true});
+  try {
+    await app.claim();
+    await view('connections');
+    await page.getByRole('button', {name: 'Add account'}).first().click();
+    await dialog.getByLabel('Name', {exact: true}).fill('browser-account');
+    await dialog.getByLabel('Secret', {exact: true}).fill(credential);
+    await button('Add account').click();
+    await closed();
+    const connection = row('SELECT id FROM connection WHERE alias=?', 'browser-account');
+    await view('servers');
+    await page.getByRole('button', {name: 'Add server'}).first().click();
+    await dialog.getByLabel('Name', {exact: true}).fill('Notes');
+    await dialog.getByLabel('MCP URL').fill(app.upstreamUrl);
+    await dialog.getByLabel('Account', {exact: true}).selectOption(connection.id);
+    await dialog.getByLabel('Private IP addresses to allow').fill('127.0.0.1');
+    await button('Add server').click();
+    await closed();
+    const id = row('SELECT id FROM upstream WHERE name=?', 'Notes').id;
+
+    await page.getByText('Notes added with').waitFor();
+
+    // The owner sets deletes only in the edit dialog, which lists the write tools with their state.
+    await menu('Notes', 'Edit');
+    await writes().selectOption('deletes_only');
+    await dialog.getByText('Runs after saving', {exact: true}).waitFor();
+    await dialog.getByText('Saving marks all of these write tools as reviewed. They run at once after saving.').waitFor();
+    await button('Save changes').click();
+    await closed();
+    assert.equal(hub.setting('writes_direct:' + id), 'true');
+
+    // Enable tools starts from the policy the server has now, not from the default.
+    await menu('Notes', 'Enable tools');
+    assert.equal(await writes().inputValue(), 'deletes_only');
+    await page.keyboard.press('Escape');
+    await closed();
+
+    // A write enabled later by management asks again. Marking it reviewed makes it run at once; the mark is stored for that version.
+    hub.db.prepare("DELETE FROM settings WHERE key LIKE 'reviewed_tool:%'").run();
+    await menu('Notes', 'Edit');
+    await dialog.getByText('Asks', {exact: true}).waitFor();
+    await button('Mark reviewed').click();
+    await dialog.getByText('Runs at once', {exact: true}).waitFor();
+    assert.equal(hub.db.prepare("SELECT count(*) FROM settings WHERE key LIKE 'reviewed_tool:%'").pluck().get(), 1);
+  } finally { await app.stop(); }
+});
+
+test('bulk Enable on servers with different policies keeps each one unless the owner picks a policy', {timeout: 120_000}, async () => {
+  const app = await startDashboard([{name: 'append', description: 'Append a reviewed note', inputSchema: {type: 'object', properties: {text: {type: 'string'}}, required: ['text'], additionalProperties: false}}]);
+  const {page, hub, row, view, menu} = app;
+  const dialog = page.getByRole('dialog');
+  const button = (name: string) => dialog.getByRole('button', {name, exact: true});
+  const closed = () => dialog.waitFor({state: 'hidden'});
+  const writes = () => dialog.getByLabel('Write policy', {exact: true});
+  // Deletes only is stored as write_policy approve plus the writes_direct setting, so the effective policy is read from both.
+  const policies = () => Object.fromEntries((row('SELECT group_concat(id||\':\'||name||\':\'||write_policy) AS v FROM upstream') as {v: string}).v.split(',').map((entry) => { const [id, name, stored] = entry.split(':'); return [name, stored === 'allow' ? 'allow' : hub.setting('writes_direct:' + id) === 'true' ? 'deletes_only' : 'approve']; }));
+  try {
+    await app.claim();
+    await view('connections');
+    await page.getByRole('button', {name: 'Add account'}).first().click();
+    await dialog.getByLabel('Name', {exact: true}).fill('browser-account');
+    await dialog.getByLabel('Secret', {exact: true}).fill(credential);
+    await button('Add account').click();
+    await closed();
+    const connection = row('SELECT id FROM connection WHERE alias=?', 'browser-account');
+    await view('servers');
+    for (const name of ['Notes', 'Other']) {
+      await page.getByRole('button', {name: 'Add server'}).first().click();
+      await dialog.getByLabel('Name', {exact: true}).fill(name);
+      await dialog.getByLabel('MCP URL').fill(app.upstreamUrl);
+      await dialog.getByLabel('Account', {exact: true}).selectOption(connection.id);
+      await dialog.getByLabel('Private IP addresses to allow').fill('127.0.0.1');
+      await button('Add server').click();
+      await closed();
+      await page.getByText(`${name} added with`).waitFor();
+    }
+    // Other runs everything; Notes keeps the default.
+    await menu('Other', 'Edit');
+    await writes().selectOption('allow');
+    await button('Save changes').click();
+    await closed();
+    assert.equal(policies().Other, 'allow');
+
+    // Two servers on different policies: the dialog starts on keep, and submitting it changes neither.
+    await page.getByLabel('Select Notes', {exact: true}).click();
+    await page.getByLabel('Select Other', {exact: true}).click();
+    await page.getByRole('button', {name: 'Enable tools', exact: true}).first().click();
+    assert.equal(await writes().inputValue(), 'keep');
+    await dialog.getByLabel('I trust these servers', {exact: true}).click();
+    await button('Enable tools').click();
+    await closed();
+    assert.equal(policies().Notes, 'approve', 'keep leaves the server on its policy');
+    assert.equal(policies().Other, 'allow', 'keep never loosens or tightens a server');
+
+    // An explicit choice is sent to every selected server.
+    await page.getByLabel('Select Notes', {exact: true}).click();
+    await page.getByLabel('Select Other', {exact: true}).click();
+    await page.getByRole('button', {name: 'Enable tools', exact: true}).first().click();
+    await writes().selectOption('deletes_only');
+    await dialog.getByLabel('I trust these servers', {exact: true}).click();
+    await button('Enable tools').click();
+    await closed();
+    assert.equal(policies().Notes, 'deletes_only');
+    assert.equal(policies().Other, 'deletes_only');
+  } finally { await app.stop(); }
+});
+
+test('the deletes only hint says writes ask until reviewed, and an account change saved with it does not claim to mark anything', {timeout: 120_000}, async () => {
+  const app = await startDashboard([{name: 'append', description: 'Append a reviewed note', inputSchema: {type: 'object', properties: {text: {type: 'string'}}, required: ['text'], additionalProperties: false}}]);
+  const {page, hub, row, view, menu} = app;
+  const dialog = page.getByRole('dialog');
+  const button = (name: string) => dialog.getByRole('button', {name, exact: true});
+  const closed = () => dialog.waitFor({state: 'hidden'});
+  const writes = () => dialog.getByLabel('Write policy', {exact: true});
+  const hintText = 'Under deletes only, a write asks until you review it under Edit.';
+  try {
+    await app.claim();
+    await view('connections');
+    for (const alias of ['first-account', 'second-account']) {
+      await page.getByRole('button', {name: 'Add account'}).first().click();
+      await dialog.getByLabel('Name', {exact: true}).fill(alias);
+      await dialog.getByLabel('Secret', {exact: true}).fill(credential);
+      await button('Add account').click();
+      await closed();
+    }
+    const first = row('SELECT id FROM connection WHERE alias=?', 'first-account');
+    const second = row('SELECT id FROM connection WHERE alias=?', 'second-account');
+    await view('servers');
+    await page.getByRole('button', {name: 'Add server'}).first().click();
+    await dialog.getByLabel('Name', {exact: true}).fill('Notes');
+    await dialog.getByLabel('MCP URL').fill(app.upstreamUrl);
+    await dialog.getByLabel('Account', {exact: true}).selectOption(first.id);
+    await dialog.getByLabel('Private IP addresses to allow').fill('127.0.0.1');
+    // The Add dialog shows the hint only for deletes only.
+    await writes().selectOption('deletes_only');
+    await dialog.getByText(hintText).waitFor();
+    await button('Add server').click();
+    await closed();
+    await page.getByText('Notes added with').waitFor();
+    const id = row('SELECT id FROM upstream WHERE name=?', 'Notes').id;
+    assert.equal(hub.setting('writes_direct:' + id), 'true');
+
+    // Moving the server to another account is saved with deletes only: nothing is marked, so no warning is shown.
+    await menu('Notes', 'Edit');
+    await dialog.getByLabel('Account', {exact: true}).selectOption(second.id);
+    await dialog.getByText('Saving pauses this server').waitFor();
+    // The moved save resets the switch to approve until the owner picks deletes only again.
+    await writes().selectOption('deletes_only');
+    await dialog.getByText('Asks', {exact: true}).waitFor();
+    assert.equal(await dialog.getByText('Saving marks all of these write tools as reviewed.', {exact: false}).count(), 0, 'no warning while the save moves the server');
+    await button('Save changes').click();
+    await closed();
+    assert.equal(hub.setting('writes_direct:' + id), 'true', 'deletes only kept');
+    assert.equal(hub.db.prepare("SELECT count(*) FROM settings WHERE key LIKE 'reviewed_tool:%'").pluck().get(), 0, 'nothing marked by the moving save');
   } finally { await app.stop(); }
 });

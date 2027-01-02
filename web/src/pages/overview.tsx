@@ -273,7 +273,7 @@ function Lists({ servers, events }: { servers: Server[]; events: AuditEvent[] })
                   <TableCell>
                     <ServerStatus status={server.status} />
                   </TableCell>
-                  <TableCell className="hidden sm:table-cell">{server.write_policy === "allow" ? "Run directly" : "Need approval"}</TableCell>
+                  <TableCell className="hidden sm:table-cell">{server.write_policy === "allow" ? "Run directly" : server.write_policy === "deletes_only" ? "Ask for deletes only" : "Need approval"}</TableCell>
                 </TableRow>
               ))}
             </TableBody>

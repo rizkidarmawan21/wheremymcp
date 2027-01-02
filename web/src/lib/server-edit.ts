@@ -25,7 +25,7 @@ export function editEffect(server: Server, values: Record<string, unknown>) {
   const allowed = !server.launch && "allowed_private_ips" in values && JSON.stringify(lines(values.allowed_private_ips)) !== JSON.stringify(server.allowed_private_ips)
   const rebound = url || account || command
   const pauses = rebound || allowed
-  return { pauses, resetsWrites: rebound && server.write_policy === "allow", clearsChat: pauses && server.chat_confirm }
+  return { pauses, rebound, resetsWrites: rebound && server.write_policy !== "approve", clearsChat: pauses && server.chat_confirm }
 }
 
 /**
@@ -33,7 +33,7 @@ export function editEffect(server: Server, values: Record<string, unknown>) {
  * it is sent only when the owner changed the switch from the value the form opened with, so a stale form cannot
  * restore "allow" that someone else removed.
  */
-export const sendsWritePolicy = (server: Server, allowWrites: boolean, moved: boolean) => moved || allowWrites !== (server.write_policy === "allow")
+export const sendsWritePolicy = (server: Server, policy: Server["write_policy"], moved: boolean) => moved || policy !== server.write_policy
 
 /** How many tools have a grant that still matches them (same action class and account), as the grant writes it. */
 export function grantCoverage(tools: Tool[], grants: Grant[]) {

@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Hub, hashToken, SCHEMA_VERSION } from '../src/core.js';
 import { loadConfig } from '../src/config.js';
+// The older releases these fixtures imitate have no policy triggers, and SQLite refuses to drop a column a trigger names.
+const dropPolicyTriggers='DROP TRIGGER IF EXISTS writes_direct_policy_reset;DROP TRIGGER IF EXISTS writes_direct_endpoint_reset;DROP TRIGGER IF EXISTS writes_direct_upstream_delete;DROP TRIGGER IF EXISTS writes_direct_connection_reset;';
 
 test('vault binds ciphertext to a record and rejects tampering or the wrong key', () => {
   const dir = mkdtempSync(join(tmpdir(), 'hub-core-'));
@@ -60,7 +62,7 @@ test('v3 upgrade preserves existing client credentials and never grants manageme
   hub=new Hub(path,key,config);const profile=hub.db.prepare('SELECT id FROM profile').pluck().get();
   hub.db.prepare('INSERT INTO client(id,name,kind,profile_id,token_hash,created_at) VALUES(?,?,?,?,?,?)').run('existing','Existing','codex',profile,hashToken('existing-token'),0);
   hub.db.prepare('INSERT INTO management_client(id,name,scopes,token_hash,expires_at,created_at) VALUES(?,?,?,?,?,?)').run('legacy','Legacy','["read"]',hashToken('legacy-token'),9999999999999,0);
-  hub.db.exec('ALTER TABLE client DROP COLUMN management_scopes; ALTER TABLE upstream DROP COLUMN write_policy; ALTER TABLE upstream DROP COLUMN launch; DELETE FROM schema_migration WHERE version>=4');
+  hub.db.exec(dropPolicyTriggers+'ALTER TABLE client DROP COLUMN management_scopes; ALTER TABLE upstream DROP COLUMN write_policy; ALTER TABLE upstream DROP COLUMN launch; DELETE FROM schema_migration WHERE version>=4');
   const before=hub.db.prepare('SELECT * FROM client').get() as any,legacy=hub.db.prepare('SELECT * FROM management_client').get();hub.close();hub=undefined;
   hub=new Hub(path,key,config);
   const {management_scopes,...after}=hub.db.prepare('SELECT * FROM client').get() as any;
@@ -96,7 +98,7 @@ test('v5 upgrade gives generated tool names a readable form and keeps ids, grant
   hub.db.prepare('INSERT INTO upstream(id,name,url,status,created_at) VALUES(?,?,?,?,?)').run('u','Notes','https://example.test/mcp','active',0);
   for(const [id,name,gateway] of [['t1','add_note',old+'b'.repeat(64)],['t2','add.note',old+'c'.repeat(64)],['t3','custom','custom_name']])hub.db.prepare('INSERT INTO tool(id,upstream_id,name,gateway_name,input_schema,fingerprint) VALUES(?,?,?,?,?,?)').run(id,'u',name,gateway,'{}','fp');
   hub.db.prepare('INSERT INTO profile_grant VALUES(?,?,NULL,?)').run(profile,'t1','write');hub.db.prepare('INSERT INTO approval VALUES(?,?,?,?,?,NULL)').run('a','c','t1','h',1);
-  hub.db.exec('ALTER TABLE upstream DROP COLUMN write_policy; ALTER TABLE upstream DROP COLUMN launch; DELETE FROM schema_migration WHERE version>=5');hub.close();hub=undefined;
+  hub.db.exec(dropPolicyTriggers+'ALTER TABLE upstream DROP COLUMN write_policy; ALTER TABLE upstream DROP COLUMN launch; DELETE FROM schema_migration WHERE version>=5');hub.close();hub=undefined;
   hub=new Hub(path,key,config);const names=hub.db.prepare('SELECT gateway_name FROM tool ORDER BY id').pluck().all() as string[];
   assert.ok(names.includes('notes__add_note'));assert.ok(names.some(name=>/^notes__add_note_[a-f0-9]{6}$/.test(name)));assert.equal(names[2],'custom_name');
   assert.deepEqual(hub.db.prepare('SELECT status,write_policy FROM upstream').get(),{status:'active',write_policy:'approve'});
@@ -118,7 +120,7 @@ test('v1 upgrade snapshots existing data, preserves valid grants and indexes his
     hub.close();hub=undefined;
     const legacy=new Database(dbPath);
     try {
-      legacy.exec(`
+      legacy.exec(dropPolicyTriggers+`
         DROP INDEX audit_order; DROP INDEX audit_principal_order; DROP INDEX audit_profile_order; DROP INDEX audit_account_order; DROP INDEX audit_alias_order;
         ALTER TABLE audit_event DROP COLUMN profile_id; ALTER TABLE audit_event DROP COLUMN account_id; ALTER TABLE audit_event DROP COLUMN account_alias;
         CREATE INDEX audit_ts ON audit_event(ts); CREATE INDEX audit_principal ON audit_event(principal,ts);

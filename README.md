@@ -30,7 +30,7 @@ Without a gateway, every agent client keeps its own copy of each server's creden
 | Tool approval | Enable the current tools of selected trusted servers in bulk, or review them one by one. Metadata changes quarantine affected tools until you approve them again. A tool's risk class comes from the server's own hints, so a tool marked read-only (and not destructive) runs without approval: bulk-enable only servers you trust. |
 | Profiles and clients | Choose whole servers or single tools for each profile. Issue, rotate, expire or revoke client tokens. |
 | Multiple accounts | Keep account connections under distinct aliases and stable IDs, with encrypted provider credentials. |
-| Write policy | Per server, either write and delete calls need your approval, or they run directly. Running directly includes deletes, with no second chance. |
+| Write policy | Per server: write and delete calls need your approval, or only deletes do, or they all run directly. Running directly includes deletes, with no second chance. |
 | Approvals | Approve or reject a blocked call in the dashboard. Each approval covers one client, one tool and one exact argument object, once. |
 | Management MCP | Optional Read, Write or Delete administration on a client token, over the same `/mcp` connection. |
 | Owner dashboard | Manage connections, servers, access, clients, skills, MFA, audit events and backups. |
@@ -113,7 +113,7 @@ Codex, configuration files, Cursor and the other clients the dashboard supports 
 
 Agents can also administer the gateway over the same `/mcp` connection and client token. Management starts off. You turn it on per client under **Agent clients**, with **View settings**, **View and change settings** or **Full control**. Only the owner can grant management access or rotate a management-enabled client token.
 
-Management Write can issue ordinary agent tokens, change access and re-enable a paused server's current tools. It cannot set a server's write policy to `allow`. Treat it as configuration administration. See [Management MCP](docs/management-mcp.md) for scopes, tools and migration.
+Management Write can issue ordinary agent tokens, change access and re-enable a paused server's current tools. It cannot set a server's write policy to `allow` or `deletes_only`. Treat it as configuration administration. See [Management MCP](docs/management-mcp.md) for scopes, tools and migration.
 
 ## Connections and integrations
 

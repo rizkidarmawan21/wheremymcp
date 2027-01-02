@@ -47,7 +47,7 @@ const managementTitle: Record<string, string> = {
 export function ApprovalsPage() {
   return (
     <>
-      <PageHeader description="Calls that an agent may not make on its own wait here. Write and delete tools do, unless their server lets them run directly." />
+      <PageHeader description={"Calls that an agent may not make on its own wait here. Delete tools wait, unless the server runs everything. Write tools wait unless their server runs them directly, and under \"Ask for deletes only\" only reviewed writes run at once."} />
       <WaitingCalls />
       <Details summary="Approve a call by hand">
         <ManualApproval />

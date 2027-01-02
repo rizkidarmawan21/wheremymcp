@@ -1,5 +1,6 @@
 import type {Hub} from '../core.js';
 import {setChatConfirm} from './chat-confirm.js';
+import {setWritePolicy} from './write-policy.js';
 
 // Blocked calls that wait for the owner. Memory only: a restart forgets them and the next call asks again.
 export type PendingRequest={id:string;key:string;clientId:string;toolId:string;argumentsHash:string;stamp:string;view:string;redacted:boolean;rejected:boolean;createdAt:number;expiresAt:number;chatClosed?:boolean};
@@ -35,8 +36,8 @@ export function forgetConnectionApprovals(hub:Hub,connectionId:string):string[]{
  pendingApprovals(hub).dropTools(new Set(ids));
  for(const id of hub.db.prepare('SELECT id FROM upstream WHERE connection_id=?').pluck().all(connectionId) as string[])setChatConfirm(hub,id,false);
  // A new secret or sign-in may be another account, so its servers start at approve again, as after a rebind.
- const reset=hub.db.prepare("SELECT id,name FROM upstream WHERE connection_id=? AND write_policy='allow'").all(connectionId) as {id:string;name:string}[];
- for(const server of reset){hub.db.prepare("UPDATE upstream SET write_policy='approve' WHERE id=?").run(server.id);hub.audit({principal:'owner',action:'upstream.write_policy',resource:server.id,detail:'approve'});}
+ const reset=hub.db.prepare("SELECT id,name FROM upstream WHERE connection_id=? AND (write_policy='allow' OR id IN (SELECT substr(key,15) FROM settings WHERE substr(key,1,14)='writes_direct:' AND value='true'))").all(connectionId) as {id:string;name:string}[];
+ for(const server of reset){setWritePolicy(hub,server.id,'approve');hub.audit({principal:'owner',action:'upstream.write_policy',resource:server.id,detail:'approve'});}
  return reset.map(server=>server.name);
 }
 

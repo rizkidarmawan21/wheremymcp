@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { MoreHorizontalIcon, PlusIcon, ServerIcon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -33,11 +33,21 @@ export const ServerStatus = ({ status }: { status: string }) => {
 }
 
 const writesField: FieldSpec = {
-  name: "allow_writes",
-  label: "Let write and delete tools run without asking",
-  type: "switch",
-  value: false,
-  hint: "Write AND delete tools on this server then run at once, without the Approvals page or a chat dialog. Deleted data may be gone for good.",
+  name: "write_policy",
+  label: "Write policy",
+  type: "select",
+  value: "approve",
+  options: [
+    { value: "approve", label: "Ask for writes and deletes" },
+    { value: "deletes_only", label: "Ask for deletes only" },
+    { value: "allow", label: "Run everything" },
+  ],
+  hint: (values) => (
+    <>
+      A write can also destroy: stop, redeploy or overwrite. Check each tool's class under Tools. Run everything also runs deletes at once, without the Approvals page or a chat dialog.
+      {values.write_policy === "deletes_only" && " Under deletes only, a write asks until you review it under Edit."}
+    </>
+  ),
 }
 
 const chatField: FieldSpec = {
@@ -46,12 +56,13 @@ const chatField: FieldSpec = {
   type: "switch",
   value: false,
   // Off when the server runs its tools directly: a delete then does not wait for anyone.
-  when: (values) => !values.allow_writes,
+  when: (values) => (values.write_policy ?? "approve") === "approve",
   hint: "Delete calls ask in the agent's own dialog. The gateway cannot check that a person answered: any token you issued or accepted can confirm without you, by raw HTTP or an Elicitation hook. Cancel, no answer, clients without a dialog and other tokens wait on the Approvals page.",
 }
 
-async function enableTools(server: Server, allow_writes: boolean) {
-  const run = () => v1<{ approved: number }>(`upstreams/${server.id}/auto-approve-tools`, "POST", { trust_server: true, allow_writes })
+// The policy is sent only when the owner changed it, so a stale dialog cannot restore a looser one.
+async function enableTools(server: Server, write_policy?: Server["write_policy"]) {
+  const run = () => v1<{ approved: number }>(`upstreams/${server.id}/auto-approve-tools`, "POST", { trust_server: true, ...(write_policy ? { write_policy } : {}) })
   try {
     return await run()
   } catch (error) {
@@ -135,6 +146,49 @@ const jsonFields = (fields: FieldSpec[]): FieldSpec[] => {
  * The Form and JSON views of one server. Both keep their input when the mode changes; a JSON submit is read into the
  * same data the Form submits, so the existing handlers do the rest.
  */
+/** The write tools of a server that run without asking under "Ask for deletes only". Each can be marked as a delete. */
+function WriteTools({ server, marksOnSave, onListed }: { server: Server; marksOnSave: boolean; onListed: (tools: { id: string; fingerprint: string }[]) => void }) {
+  // Its own read of the tools: the list after a mark must not be the one the dialog opened with.
+  const query = useQuery(async () => (await v1<{ tools: Tool[] }>("tools?include_metadata=true")).tools)
+  const writes = (query.data ?? []).filter((tool) => tool.upstream_id === server.id && tool.risk === "write" && !!tool.enabled)
+  // The save marks only these tools, each at the fingerprint shown here: a tool that changed since is not marked.
+  useEffect(() => {
+    onListed(writes.map((tool) => ({ id: tool.id, fingerprint: tool.fingerprint })))
+  }, [query.data])
+  // The fingerprint sent is the one shown, so a tool that changed since is refused, not marked.
+  const mark = (tool: Tool, risk: "write" | "delete") => attempt(async () => {
+    await v1(`tools/${tool.id}/approve`, "POST", { risk, enabled: true, fingerprint: tool.fingerprint })
+    await query.reload()
+  })
+  if (query.loading && !query.data) return <p className="text-sm text-muted-foreground">Loading tools.</p>
+  if (!writes.length) return <p className="text-sm text-muted-foreground">No write tool is enabled on this server.</p>
+  return (
+    <div className="grid gap-2">
+      <p className="text-sm font-medium">Write tools</p>
+      <p className="text-sm text-muted-foreground">A reviewed write runs at once. A write that is not reviewed asks on the Approvals page. Mark a tool as delete if it can destroy something: its deletes always ask.</p>
+      {marksOnSave && <p className="text-sm text-warning">Saving marks all of these write tools as reviewed. They run at once after saving.</p>}
+      <ul className="grid gap-2">
+        {writes.map((tool) => (
+          <li key={tool.id} className="flex flex-col gap-2 rounded-md border p-3">
+            <span className="min-w-0 break-all font-mono text-sm">{tool.name}</span>
+            <span className="text-sm text-muted-foreground">{tool.reviewed ? "Runs at once" : marksOnSave ? "Runs after saving" : "Asks"}</span>
+            <div className="flex flex-wrap gap-2">
+              {!tool.reviewed && (
+                <Button type="button" variant="outline" size="sm" onClick={() => mark(tool, "write")}>
+                  Mark reviewed
+                </Button>
+              )}
+              <Button type="button" variant="outline" size="sm" onClick={() => mark(tool, "delete")}>
+                Mark as delete
+              </Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[]; submit: string; server?: Server; onSubmit: (data: any) => Promise<unknown> }) {
   const [mode, setMode] = useState<"form" | "json">("form")
   const [values, setValues] = useState<Record<string, unknown>>(() => initialValues([...fields, ...jsonFields(fields)]))
@@ -162,7 +216,7 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
   const locksChat = !!effect?.pauses
   const formValues = {
     ...shownValues,
-    ...(resets && !touched ? { allow_writes: false } : {}),
+    ...(resets && !touched ? { write_policy: "approve" } : {}),
     ...(locksChat ? { chat_confirm: false } : {}),
   }
   const formFields = locksChat ? fields.map((field) => (field.name === "chat_confirm" ? { ...field, disabled: true } : field)) : fields
@@ -174,19 +228,19 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
     ...(effect?.pauses && server?.status !== "disabled" ? ["Saving pauses this server. Enable its tools again after saving."] : []),
     ...(resets
       ? [
-          formValues.allow_writes
-            ? "After you enable its tools again, write and delete tools run without asking."
-            : 'This edit turns off "Let write and delete tools run without asking". After you enable its tools again, they need approval.',
+          formValues.write_policy && formValues.write_policy !== "approve"
+            ? "After you enable its tools again, the write policy you chose applies."
+            : 'This edit resets the write policy to "Ask for writes and deletes". After you enable its tools again, they need approval.',
         ]
       : []),
     ...(effect?.clearsChat
       ? [
-          formValues.allow_writes
+          formValues.write_policy && formValues.write_policy !== "approve"
             ? "This edit also turns off Confirm deletes in chat. Turn it on again after saving."
             : "This edit also turns off Confirm deletes in chat, so deletes wait on the Approvals page. Turn it on again after saving.",
         ]
       : []),
-    ...(effect?.pauses && !server?.chat_confirm && !formValues.allow_writes ? ["Confirm deletes in chat stays off in this edit. Turn it on again after saving."] : []),
+    ...(effect?.pauses && !server?.chat_confirm && (formValues.write_policy ?? "approve") === "approve" ? ["Confirm deletes in chat stays off in this edit. Turn it on again after saving."] : []),
   ]
   const configHint = server ? `Saved variables show as ${savedPlaceholder}. Leave that text in place to keep the saved value.` : "One server. Its settings are read from here when you submit."
   const shownFields = mode === "json" ? jsonFields(formFields).map((field) => (field.name === "config" ? { ...field, hint: configHint } : field)) : formFields
@@ -225,8 +279,10 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
     setValues((previous) => ({ ...previous, ...draftOf(result.spec), ...(result.spec.name ? { name: result.spec.name } : {}) }))
   }
 
+  // The tools listed in the write tools of this form, as the owner saw them when the save was made.
+  const listed = useRef<{ id: string; fingerprint: string }[]>([])
   async function submitForm(data: Record<string, unknown>) {
-    if (mode === "form") return onSubmit(data)
+    if (mode === "form") return onSubmit(server && data.write_policy === "deletes_only" ? { ...data, reviewed_tools: listed.current } : data)
     const { config, ...rest } = data
     if (!String(config ?? "").trim()) throw new Error("Paste the server JSON first.")
     const result = parseServerJson(String(config), { name: String(rest.name ?? ""), stored, expect })
@@ -258,12 +314,18 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
         fields={shownFields}
         values={formValues}
         onChange={(name, value) => {
-          if (name === "allow_writes") setTouched(true)
+          if (name === "write_policy") setTouched(true)
           setValues((previous) => ({ ...previous, [name]: value }))
         }}
         onSubmit={submitForm}
       >
-        {(values) => (server && values.chat_confirm && !values.allow_writes ? <ChatConfirmClients server={server} /> : null)}
+        {(values) =>
+          server && values.write_policy === "deletes_only" ? (
+            <WriteTools server={server} marksOnSave={server.write_policy !== "deletes_only" && !editEffect(server, values).rebound} onListed={(tools) => (listed.current = tools)} />
+          ) : server && values.chat_confirm && (values.write_policy ?? "approve") === "approve" ? (
+            <ChatConfirmClients server={server} />
+          ) : null
+        }
       </Form>
     </div>
   )
@@ -271,6 +333,9 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
 
 /** The enable dialog. It opens at once and reads the Default profile's access inside it, before the switch is shown. */
 function EnableTools({ servers, onSubmit }: { servers: Server[]; onSubmit: (values: any) => Promise<unknown> }) {
+  // The policy the dialog starts from. Submitting it unchanged sends no policy: with servers on different policies that is "keep".
+  const same = servers.every((server) => server.write_policy === servers[0]!.write_policy)
+  const initial = same ? servers[0]!.write_policy : "keep"
   const [read, setRead] = useState<AccessRead | undefined>()
   useEffect(() => {
     let live = true
@@ -293,10 +358,10 @@ function EnableTools({ servers, onSubmit }: { servers: Server[]; onSubmit: (valu
       submit="Enable tools"
       fields={[
         { name: "trust", label: servers.length === 1 ? "I trust this server" : "I trust these servers", type: "checkbox", required: true, hint: "Their own descriptions decide which tools read, write or delete." },
-        { ...writesField, value: servers.every((server) => server.write_policy === "allow") },
+        { ...writesField, value: initial, options: same ? writesField.options : [{ value: "keep", label: "Keep each server's policy" }, ...writesField.options!] },
         ...(plan.show ? ([{ name: "grant", label: "Give the Default profile access", type: "switch", value: false, hint: plan.hint }] satisfies FieldSpec[]) : []),
       ]}
-      onSubmit={onSubmit}
+      onSubmit={({ write_policy, ...values }) => onSubmit({ ...values, write_policy: write_policy === initial || write_policy === "keep" ? undefined : write_policy })}
     />
   )
 }
@@ -389,13 +454,13 @@ export function ServersPage() {
             { ...writesField, when: (values) => !!values.trust },
             { name: "grant", label: "Give the Default profile access", type: "switch", value: true, when: (values) => !!values.trust },
           ]}
-          onSubmit={async ({ trust, allow_writes, grant, ...data }) => {
+          onSubmit={async ({ trust, write_policy, grant, ...data }) => {
             if (data.env) data.env = parseEnv(data.env)
             const { upstream } = await v1<{ upstream: Server }>("upstreams", "POST", data)
             close()
             if (trust)
               await attempt(async () => {
-                const { approved } = await enableTools(upstream, allow_writes)
+                const { approved } = await enableTools(upstream, write_policy)
                 const notes = grant ? await grantToDefault([upstream.id]) : []
                 if (notes.length) toast.warning(notes.join(" "))
                 toast.success(`${upstream.name} added with ${plural(approved, "tool")}.`)
@@ -414,7 +479,7 @@ export function ServersPage() {
       body: (
         <EnableTools
           servers={servers}
-          onSubmit={async ({ trust, allow_writes, grant }) => {
+          onSubmit={async ({ trust, write_policy, grant }) => {
             if (!trust) throw new Error("Confirm that you trust the server first.")
             const failed: string[] = []
             const done: string[] = []
@@ -424,7 +489,7 @@ export function ServersPage() {
               Array.from({ length: Math.min(4, queue.length) }, async () => {
                 for (let server = queue.shift(); server; server = queue.shift())
                   try {
-                    const { approved } = await enableTools(server, allow_writes)
+                    const { approved } = await enableTools(server, write_policy)
                     total += approved
                     done.push(server.id)
                   } catch (error) {
@@ -462,8 +527,8 @@ export function ServersPage() {
         <ServerForm
           submit="Save changes"
           server={server}
-          fields={[...fields(server), { ...writesField, value: server.write_policy === "allow" }, { ...chatField, value: server.chat_confirm }]}
-          onSubmit={async ({ allow_writes, chat_confirm, ...data }) => {
+          fields={[...fields(server), { ...writesField, value: server.write_policy }, { ...chatField, value: server.chat_confirm }]}
+          onSubmit={async ({ write_policy, chat_confirm, reviewed_tools, ...data }) => {
             // Without a password field the launch did not change, and sending it would ask for one.
             const relaunched = "password" in data
             if (relaunched) data.env = parseEnv(data.env, server.launch?.env)
@@ -471,16 +536,17 @@ export function ServersPage() {
             const changed = "url" in data ? { ...data, connection_id: data.connection_id ?? null } : data
             const moved = relaunched || ("url" in data && (data.url !== server.url || (data.connection_id ?? null) !== server.connection_id))
             // The switch is sent as shown, so a pause that resets the policy is the one the form said before saving.
-            const policy = allow_writes ? "allow" : "approve"
+            const policy: Server["write_policy"] = write_policy ?? server.write_policy
             // Trust does not carry over to a new endpoint unless it was chosen in this same edit.
             const { upstream } = await v1<{ upstream: Server }>(`upstreams/${server.id}`, "PATCH", {
               ...changed,
-              ...(sendsWritePolicy(server, !!allow_writes, moved) ? { write_policy: policy } : {}),
+              ...(sendsWritePolicy(server, policy, moved) ? { write_policy: policy } : {}),
               ...(chat_confirm === server.chat_confirm ? {} : { chat_confirm }),
+              ...(reviewed_tools ? { reviewed_tools } : {}),
             })
             close()
             const paused = server.status !== "disabled" && (moved || ("allowed_private_ips" in data && JSON.stringify(data.allowed_private_ips) !== JSON.stringify(server.allowed_private_ips)))
-            const reset = server.write_policy === "allow" && upstream.write_policy === "approve"
+            const reset = server.write_policy !== "approve" && upstream.write_policy === "approve"
             // A disabled server is not paused, but a save still resets these settings, so the toast says so.
             const lead = server.status === "disabled" ? "Server saved. It stays disabled." : paused ? 'Server saved. It is paused until you use "Enable tools".' : "Server saved."
             const resetNote = reset ? "Write and delete tools need approval again." : ""
@@ -591,7 +657,7 @@ export function ServersPage() {
                           </TableCell>
                           <TableCell className="hidden tabular-nums sm:table-cell">{own.length ? `${enabled} of ${own.length}` : "None yet"}</TableCell>
                           <TableCell className="hidden md:table-cell">{connections.find((item) => item.id === server.connection_id)?.alias ?? "None"}</TableCell>
-                          <TableCell className="hidden md:table-cell">{server.write_policy === "allow" ? "Run directly" : "Need approval"}</TableCell>
+                          <TableCell className="hidden md:table-cell">{server.write_policy === "allow" ? "Run directly" : server.write_policy === "deletes_only" ? "Ask for deletes only" : "Need approval"}</TableCell>
                           <TableCell>
                             <DropdownMenu modal={false}>
                               <DropdownMenuTrigger asChild>

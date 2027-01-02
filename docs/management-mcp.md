@@ -45,7 +45,7 @@ The table lists base operation names. On `/mcp`, names carry the `wheremymcp_man
 
 Write grants configuration-administrator authority over servers, profile access and ordinary agent credentials. A management agent can issue an ordinary client with a broad profile. This is intentional delegation; give Read to agents that should only inspect the instance. Management calls themselves do not use the ordinary gateway's one-use approvals. Ordinary agent write/delete calls still require those approvals unless their server is set to `allow`.
 
-Management cannot set a server's write policy to `allow`; only the owner can, in the dashboard. Be aware what that leaves open: on a server the owner set to `allow`, a management client with Write scope can enable a delete tool, grant it to a profile, issue an ordinary client, and that client can delete on that server with no owner step.
+Management cannot set a server's write policy to `allow` or `deletes_only`; only the owner can, in the dashboard. Be aware what that leaves open: on a server the owner set to `allow`, a management client with Write scope can enable a delete tool, grant it to a profile, issue an ordinary client, and that client can delete on that server with no owner step.
 
 Management cannot add or change a server's private-network exceptions, change the URL of a server that has private-network exceptions, lower a tool's risk below its current or classified level, or bind a stored connection to a server unless the owner pinned that connection's `allowed_origin` to the server's origin. Only the owner can do these in the dashboard.
 

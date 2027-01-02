@@ -98,7 +98,7 @@ A custom profile can be deleted. If clients use it, the confirmation requires a 
 
 1. Add the accounts that your servers need.
 2. Add each server with **I trust this server** on. For servers that already exist, select them under **MCP servers** and choose **Enable tools**. The batch reads each tool list again and reports every server that failed; a failed server gets no new tools.
-3. **Let write and delete tools run without asking** sets the server's write policy. Then write and delete tools run at once, without the Approvals page or a chat dialog, and deleted data may be gone for good. Only the owner can set it.
+3. **Write policy** sets how the server's calls wait. **Ask for writes and deletes** (the default) asks for both. **Ask for deletes only** runs writes at once, but a delete waits on the Approvals page only, and a chat answer never decides it. A write the owner has not reviewed still waits, so a tool that management enabled runs only after the owner marks it reviewed. Mark each destructive write tool as delete in that form. **Run everything** runs writes and deletes at once, without the Approvals page or a chat dialog, and deleted data may be gone for good. Only the owner can set either looser value.
 4. Under **Agent clients**, connect an agent with the Default profile.
 
 A tool that changes after it was enabled is paused until the owner enables the current version.

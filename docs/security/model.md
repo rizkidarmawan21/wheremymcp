@@ -31,7 +31,7 @@ Bulk approval uses explicit `destructiveHint: true` for Delete, `readOnlyHint: t
 
 The risk class comes from the upstream server's own hints, not from a review of what the tool does. A tool marked `readOnlyHint: true` is classified as Read and runs without approval, whatever its name, unless it also sets `destructiveHint: true`. That hint is checked first and makes the tool Delete. Enable tools in bulk only on servers you trust.
 
-Write and Delete calls need a one-use approval for each call, unless the owner sets the server's write policy to `allow`. Then writes and deletes run at once, with no approval page and no second chance. Each direct delete is audited as `tool.run_direct`. Future metadata changes still quarantine tools. Bulk approval does not create profile grants.
+Write and Delete calls need a one-use approval for each call, unless the owner sets the server's write policy to `deletes_only` or `allow`. Under `allow` writes and deletes run at once, with no approval page and no second chance. Under `deletes_only` writes run at once only when the owner reviewed the tool at its current metadata, and deletes always wait on the Approvals page; a chat answer never counts there. Each direct delete is audited as `tool.run_direct`. Future metadata changes still quarantine tools. Bulk approval does not create profile grants.
 
 With [confirm deletes in chat](../dashboard.md#confirm-deletes-in-chat) on, a delete asks in the client's own dialog. It is optional, off by default, and only the owner can turn it on. The gateway cannot check that a person answered. Anyone who holds the client token can answer `accept`, including the agent itself. Leave it off unless you trust the client program.
 
