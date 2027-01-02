@@ -71,6 +71,9 @@ async function fixture(t:any){
 const accept={action:'accept',content:{}},decline={action:'decline'},cancel={action:'cancel'};
 const args={id:'x'};
 
+// Gated management operations wait for the owner: approve the newest waiting request, then repeat the same call.
+async function approveWaiting(f:any,call:()=>Promise<any>){const first=await call();if(!first.isError||!/must approve this exact operation/.test(first.content?.[0]?.text??''))return first;const waiting=(await f.send('GET','/api/v1/approvals/pending')).json().management.filter((entry:any)=>entry.status==='waiting').at(-1);assert.equal((await f.send('POST',`/api/v1/management/approvals/${waiting.id}/approve`)).statusCode,200);return call();}
+
 test('off by default: delete calls behave as before, whatever the client sends',async t=>{
  const f=await fixture(t),a=await f.agent('one');
  assert.equal(await f.isOn(),false);
@@ -144,7 +147,7 @@ test('a token issued or rotated by a management client is never asked until the 
  const manager=new Client({name:'m',version:'1'},{versionNegotiation:{mode:'auto'}});f.sdks.push(manager);
  await manager.connect(new StreamableHTTPClientTransport(new URL(f.config.origin+'/mcp'),{requestInit:{headers:{authorization:'Bearer '+token}}}));
  const names=(await manager.listTools()).tools.map(tool=>tool.name);
- const manage=async(operation:string,input:Record<string,unknown>)=>{const result=await manager.callTool({name:names.find(name=>name.endsWith(operation))!,arguments:input}) as any;assert.ok(!result.isError,JSON.stringify(result));return JSON.parse(result.content[0].text);};
+ const manage=async(operation:string,input:Record<string,unknown>)=>{const result=await approveWaiting(f,()=>manager.callTool({name:names.find(name=>name.endsWith(operation))!,arguments:input})) as any;assert.ok(!result.isError,JSON.stringify(result));return JSON.parse(result.content[0].text);};
  const issued=await manage('client_create',{name:'made',kind:'claude',profile_id:profile});
  const owned=await f.agent('owned'),rotated=await manage('client_rotate',{id:owned.id});
  const made=f.as(issued.token),taken=f.as(rotated.token);
@@ -290,7 +293,7 @@ async function manager(f:any){
  const sdk=new Client({name:'m',version:'1'},{versionNegotiation:{mode:'auto'}});f.sdks.push(sdk);
  await sdk.connect(new StreamableHTTPClientTransport(new URL(f.config.origin+'/mcp'),{requestInit:{headers:{authorization:'Bearer '+token}}}));
  const names=(await sdk.listTools()).tools.map(tool=>tool.name);
- const manage=async(operation:string,input:Record<string,unknown>)=>{const result=await sdk.callTool({name:names.find(name=>name.endsWith(operation))!,arguments:input}) as any;assert.ok(!result.isError,JSON.stringify(result));return JSON.parse(result.content[0].text);};
+ const manage=async(operation:string,input:Record<string,unknown>)=>{const result=await approveWaiting(f,()=>sdk.callTool({name:names.find(name=>name.endsWith(operation))!,arguments:input})) as any;assert.ok(!result.isError,JSON.stringify(result));return JSON.parse(result.content[0].text);};
  return {id:client.id as string,token:token as string,manage};
 }
 const marked=(f:any,id:string)=>f.hub.setting('owner_token:'+id)!==undefined;

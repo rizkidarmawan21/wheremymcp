@@ -10,6 +10,8 @@ import {Hub} from '../src/core.js';
 import {loadConfig} from '../src/config.js';
 import {createApp} from '../src/app.js';
 const password='Management-local-test-123!';
+// Gated management operations wait for the owner: approve the newest waiting request, then repeat the same call.
+async function gated(f:any,call:()=>Promise<any>){const first=await call();if(first.isError!==true||!/must approve this exact operation/.test(first.content?.[0]?.text??''))return first;const waiting=(await f.owner('GET','/api/v1/approvals/pending')).json().management.filter((entry:any)=>entry.status==='waiting').at(-1);assert.equal((await f.owner('POST',`/api/v1/management/approvals/${waiting.id}/approve`)).statusCode,200);return call();}
 async function fixture(t:any){
  const reservation=createServer();await new Promise<void>(resolve=>reservation.listen(0,'127.0.0.1',resolve));const reservedPort=(reservation.address() as any).port;await new Promise<void>(resolve=>reservation.close(()=>resolve()));
  const dir=await mkdtemp(join(tmpdir(),'wmcp-management-')),key=randomBytes(32),config=loadConfig({HUB_DATA_DIR:dir,HUB_PORT:String(reservedPort)});
@@ -93,7 +95,7 @@ test('management creates a server, bulk grants access and issues a working agent
  value(await manager.callTool({name:'profile_set_access',arguments:{id:profile.id,server_ids:[server.id],confirm_replace:true}}));
  assert.equal(f.hub.db.prepare('SELECT count(*) FROM profile_grant WHERE profile_id=?').pluck().get(profile.id),2);
  const invalid=await manager.callTool({name:'profile_set_access',arguments:{id:profile.id,tool_ids:['00000000-0000-4000-8000-000000000000'],confirm_replace:true}});assert.equal(invalid.isError,true);assert.equal(f.hub.db.prepare('SELECT count(*) FROM profile_grant WHERE profile_id=?').pluck().get(profile.id),2);
- const issuedAgent=value(await manager.callTool({name:'client_create',arguments:{name:'Managed agent',kind:'codex',profile_id:profile.id}}));
+ const issuedAgent=value(await gated(f,()=>manager.callTool({name:'client_create',arguments:{name:'Managed agent',kind:'codex',profile_id:profile.id}})));
  const agent=await f.connect(issuedAgent.token,'/mcp'),agentTools=(await agent.listTools()).tools;assert.equal(agentTools.length,2);
  const read=agentTools.find(tool=>tool.description==='Read a project')!;assert.equal((await agent.callTool({name:read.name,arguments:{}})).content[0]?.type,'text');
  for(const importedName of ['wheremymcp_manage_custom','wheremymcp_manage_servers_list']){
@@ -109,12 +111,12 @@ test('management creates a server, bulk grants access and issues a working agent
  const audit=f.hub.db.prepare("SELECT principal FROM audit_event WHERE action='upstream.create' AND resource=?").get(server.id) as any;assert.equal(audit.principal,'owner');
  const delegatedServer=value(await manager.callTool({name:'server_create',arguments:{name:'Public registry',url:'https://8.8.8.8/mcp'}})).upstream;const delegatedAudit=f.hub.db.prepare("SELECT principal FROM audit_event WHERE action='upstream.create' AND resource=?").get(delegatedServer.id) as any;assert.equal(delegatedAudit.principal,'management:'+issued.client.id);
  assert.equal((await manager.callTool({name:'server_delete',arguments:{id:server.id,confirm:false}})).isError,true);
- value(await manager.callTool({name:'client_revoke',arguments:{id:issuedAgent.client.id,confirm:true}}));await assert.rejects(agent.listTools());
+ value(await gated(f,()=>manager.callTool({name:'client_revoke',arguments:{id:issuedAgent.client.id,confirm:true}})));await assert.rejects(agent.listTools());
  const defaultProfile=f.hub.db.prepare('SELECT id FROM profile WHERE is_default=1').pluck().get() as string;
  assert.equal((await manager.callTool({name:'profile_delete',arguments:{id:defaultProfile,confirm:true}})).isError,true);
- assert.equal(f.hub.db.prepare("SELECT count(*) FROM audit_event WHERE principal=? AND action='management.tool.call' AND resource='profile_delete' AND outcome='deny'").pluck().get('management:'+issued.client.id),1);
- value(await manager.callTool({name:'profile_delete',arguments:{id:profile.id,replacement_profile_id:defaultProfile,confirm:true}}));
- value(await manager.callTool({name:'server_delete',arguments:{id:server.id,confirm:true}}));assert.equal(f.hub.db.prepare('SELECT count(*) FROM upstream WHERE id=?').pluck().get(server.id),0);
+ assert.equal(f.hub.db.prepare("SELECT count(*) FROM audit_event WHERE principal=? AND action='management.approval.request' AND resource=? AND json_extract(detail,'$.code')='profile_delete' AND outcome='deny'").pluck().get('management:'+issued.client.id,defaultProfile),1);
+ value(await gated(f,()=>manager.callTool({name:'profile_delete',arguments:{id:profile.id,replacement_profile_id:defaultProfile,confirm:true}})));
+ value(await gated(f,()=>manager.callTool({name:'server_delete',arguments:{id:server.id,confirm:true}})));assert.equal(f.hub.db.prepare('SELECT count(*) FROM upstream WHERE id=?').pluck().get(server.id),0);
 });
 
 test('management rotation, expiry and revocation apply to established clients without exposing secrets',async t=>{
@@ -238,7 +240,7 @@ test('a delete-only manager cannot move clients to another profile; a write mana
  assert.equal(refused.isError,true,JSON.stringify(refused));
  assert.equal(f.hub.db.prepare('SELECT profile_id FROM client WHERE id=?').get(client.id)?.['profile_id'],custom);
  const writer=await f.connect((await f.issue(['write','delete'])).token);
- value(await writer.callTool({name:'profile_delete',arguments:{id:custom,replacement_profile_id:defaultProfile,confirm:true}}));
+ value(await gated(f,()=>writer.callTool({name:'profile_delete',arguments:{id:custom,replacement_profile_id:defaultProfile,confirm:true}})));
  assert.equal(f.hub.db.prepare('SELECT profile_id FROM client WHERE id=?').get(client.id)?.['profile_id'],defaultProfile);
 });
 

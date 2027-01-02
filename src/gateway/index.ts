@@ -8,7 +8,8 @@ import safeRegex from 'safe-regex2';
 import {z} from 'zod';
 import type {Hub} from '../core.js';
 import {safeFetch,validateTarget} from './network.js';
-import {listManagementTools,callManagementTool,isManagementTool,isDelegated,verifyOwnerStepUp,assertDelegation} from '../management.js';
+import {setGrantRequired,grantRequired,grantReason,managedChanges,recordManagedChanges,clearManagedChanges} from '../grant-mark.js';
+import {listManagementTools,callManagementTool,isManagementTool,isDelegated,verifyOwnerStepUp,assertDelegation,assertManagementApproved,managementApprovals} from '../management.js';
 import {isStdio,launchSchema,launchSecrets,metadataSecrets,ProcessPool,redactSecrets,savedValue,secretReference,StartError,startTimeout,type Launch} from './stdio.js';
 import {gatewayToolName} from '../names.js';
 import {pendingApprovals,pendingLifetime,pendingMaxBytes,redactArguments,type PendingRequest} from './pending.js';
@@ -109,7 +110,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
  app.addHook('onClose',()=>pool.shutdown());
  // Never returns values of environment variables; a management client sees no arguments either, since they can hold secrets.
  const publicUpstream=(u:Upstream,req:FastifyRequest)=>{
-  const {launch:sealed,...stored}=u,row={...stored,chat_confirm:chatConfirmOn(hub,u.id)},allowed_private_ips=JSON.parse(u.allowed_private_ips) as string[];if(!sealed)return {...row,allowed_private_ips};
+  const {launch:sealed,...stored}=u,row={...stored,chat_confirm:chatConfirmOn(hub,u.id),grant_required:grantRequired(hub,u.id),grant_reason:grantReason(hub,u.id),managed_changes:managedChanges(hub,u.id)},allowed_private_ips=JSON.parse(u.allowed_private_ips) as string[];if(!sealed)return {...row,allowed_private_ips};
   const launch=launchOf(u);return {...row,allowed_private_ips,launch:isDelegated(req)?{command:launch.command}:{command:launch.command,args:launch.args,env:Object.keys(launch.env)}};
  };
  const sameBinding=(a:Upstream,b:Upstream)=>a.url===b.url&&a.connection_id===b.connection_id&&a.allowed_private_ips===b.allowed_private_ips&&(a.launch??null)===(b.launch??null);
@@ -322,6 +323,12 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   const status=u.status==='disabled'?'disabled':rebound||allowedChanged?'registered':getUpstream(u.id).status;
   assertDelegation(hub,req);
   hub.db.prepare('UPDATE upstream SET name=?,url=?,connection_id=?,status=?,allowed_private_ips=?,timeout_ms=?,write_policy=? WHERE id=?').run(name,url,connectionId??null,status,JSON.stringify(allowed),timeout,policy,u.id);
+  // A management change of endpoint or account leaves the profiles' grants behind, so a repointed server gets no calls until the owner grants it again.
+  if(isDelegated(req)&&(name!==u.name||urlChanged||connectionChanged)){
+    const accountName=(id:string|null)=>id?(hub.db.prepare('SELECT alias FROM connection WHERE id=?').pluck().get(id) as string|undefined)??'(removed)':'none';
+    recordManagedChanges(hub,u.id,[...(name!==u.name?[{field:'name' as const,from:u.name}]:[]),...(urlChanged?[{field:'URL' as const,from:u.url}]:[]),...(connectionChanged?[{field:'account' as const,from:accountName(u.connection_id)}]:[])]);
+  }
+  if(isDelegated(req)&&(urlChanged||connectionChanged)){hub.db.prepare('DELETE FROM profile_grant WHERE tool_id IN (SELECT id FROM tool WHERE upstream_id=?)').run(u.id);setGrantRequired(hub,u.id,true);audit('upstream.grants_dropped',u.id,'success','endpoint_or_account_changed_by_management');}
   if(launchChanged){hub.db.prepare('UPDATE upstream SET launch=? WHERE id=?').run(launch,u.id);audit('upstream.command',u.id);}
   if(urlChanged||allowedChanged||launchChanged)hub.setSetting('import_requires_refresh:'+u.id,'true');
   if(rebound)breakers.delete(u.id);
@@ -345,8 +352,8 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   return {clients:rows.filter(c=>!JSON.parse(c.management_scopes).length).filter(c=>!ownerToken(hub,c.id,c.token_hash)||acceptedToken(hub,c.id,c.token_hash)).map(c=>({id:c.id,name:c.name,kind:c.kind,token_version:tokenVersion(c.token_hash),accepted:acceptedToken(hub,c.id,c.token_hash),origin:tokenOrigin(hub,c.id,c.token_hash,managementFull),servers:covered.all(c.id) as string[]}))};
  });
  app.delete('/api/v1/upstreams/:id',{preHandler:requireOwner},async req=>{
-  const u=getUpstream(identifier(req));
-  setChatConfirm(hub,u.id,false);
+  assertManagementApproved(req);const u=getUpstream(identifier(req));
+  setChatConfirm(hub,u.id,false);setGrantRequired(hub,u.id,false);clearManagedChanges(hub,u.id);
   hub.db.prepare('DELETE FROM upstream WHERE id=?').run(u.id);
   hub.db.prepare('DELETE FROM settings WHERE key IN (?,?)').run(`import_requires_refresh:${u.id}`,`import_pending:${u.id}`);
   breakers.delete(u.id);audit('upstream.delete',u.id);return {deleted:true};
@@ -453,7 +460,8 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
  // The page polls this, which must not keep an idle owner session alive.
  app.get('/api/v1/approvals/pending',{preHandler:requireOwner,config:{passiveSession:true}},async req=>{
   ownerOnly(req);
-  return {requests:pending.waiting().flatMap(entry=>{const now=review(entry);return now?[{id:entry.id,client:now.client.name,server:now.u.name,tool:now.tool.name,risk:now.tool.risk,arguments:entry.view,redacted:entry.redacted,by_hand:needsForm(now.tool.risk,entry.redacted),created_at:entry.createdAt,expires_at:entry.expiresAt}]:[];})};
+  return {requests:pending.waiting().flatMap(entry=>{const now=review(entry);return now?[{id:entry.id,client:now.client.name,server:now.u.name,tool:now.tool.name,risk:now.tool.risk,arguments:entry.view,redacted:entry.redacted,by_hand:needsForm(now.tool.risk,entry.redacted),created_at:entry.createdAt,expires_at:entry.expiresAt}]:[];}),
+   management:managementApprovals(hub).map(entry=>({id:entry.id,requester:entry.requesterName,operation:entry.operation,target:entry.target,target_id:entry.targetId,details:entry.details,status:entry.status,changed:entry.changed,current_details:entry.currentDetails,created_at:entry.createdAt,expires_at:entry.expiresAt}))};
  });
  const waitingRequest=(req:FastifyRequest)=>{ownerOnly(req);const entry=pending.byId(identifier(req));if(!entry||!review(entry))fail('This request is no longer waiting. It expired, or access changed since the call.',404);return entry;};
  // The request body is ignored: the approval holds only what the gateway recorded from the agent's call.

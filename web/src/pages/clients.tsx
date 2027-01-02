@@ -190,6 +190,26 @@ export function ClientsPage() {
       ),
     })
 
+  const revokeManagementIssued = () =>
+    open({
+      title: "Revoke agent clients made by management?",
+      description:
+        "Every agent client that a management client created or gave a new token stops working at once. Clients you made and management clients themselves are not touched. Clients whose issuer is not on record stay active, and the result says how many.",
+      body: (
+        <Form
+          submit="Revoke them"
+          fields={ownerFields}
+          onSubmit={async (data) => {
+            const result = await v1<{ revoked: number; unknown: number }>("clients/revoke-management-issued", "POST", { ...data, confirm: true })
+            close()
+            toast.success(`${result.revoked} agent client(s) revoked.`)
+            if (result.unknown) toast.warning(`${result.unknown} active client(s) have no record of who issued them and were left active. Revoke those by hand.`)
+            await query.reload()
+          }}
+        />
+      ),
+    })
+
   const rotate = (client: Client) => {
     const run = async (body?: unknown) => {
       const { token } = await v1<{ token: string }>(`clients/${client.id}/rotate`, "POST", body)
@@ -206,6 +226,9 @@ export function ClientsPage() {
     <>
       <PageHeader description="Each agent connects with its own token and gets the tools of its profile.">
         <ReloadButton query={query} />
+        <Button variant="outline" disabled={!query.data} onClick={revokeManagementIssued}>
+          Revoke management-issued
+        </Button>
         <Button disabled={!query.data} onClick={() => add(query.data!.profiles)}>
           <PlusIcon />
           Connect an agent

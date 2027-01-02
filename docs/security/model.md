@@ -19,6 +19,9 @@ Public mode requires an exact HTTPS origin, explicitly trusted proxy IPs and own
 - Upstream requests use the credentials bound to the approved tool, not the agent's gateway token.
 - Client tokens can be issued, rotated, expired and revoked.
 - Management starts off. Enabling it asks for the owner password, and the authenticator code when MFA is enabled.
+- Management calls that create or rotate a client, revoke a client, delete a server or delete a profile wait for owner approval on the Approvals page. The approval covers one exact call from one client. A thief who holds the token can consume an approval the real agent asked for; only ending the client (revoke or rotate) removes it. Emergency stop makes management read-only, also for calls already in progress, and it clears pending and approved management requests.
+- A server whose endpoint or account management changed gets no grants from management until the owner grants it again. The owner confirms this on the profile, with the box ticked. A save that includes such a server's tools without the confirmation is refused (409), so an older page grants nothing for it and does not clear the mark.
+- Left unasked by D-019 option B: management can still add a look-alike server (a new name and URL) and grant its tools. The owner sees it only in the server list and the audit log. Approval of a server creation is not covered by this release.
 - Only the owner can grant management access or rotate a management-enabled client token. Management Write can issue ordinary agent tokens, change access and re-enable a paused server's current tools (`server_auto_approve`). It cannot set a server's write policy to `allow`. Treat it as configuration administration.
 - Provider consent and owner security stay in the dashboard.
 

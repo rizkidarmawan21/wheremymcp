@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { Fragment, useEffect, useRef, useState } from "react"
 import { StampIcon } from "lucide-react"
 
 import { useDialogs } from "@/components/dialogs"
@@ -11,6 +11,38 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { useQuery, v1 } from "@/lib/api"
 import { formatAgo } from "@/lib/format"
 import { serverReady, type Client, type PendingCall, type Server, type Tool } from "@/lib/types"
+
+type Detail = { label: string; value: string }
+type ManagementCall = {
+  id: string
+  requester: string
+  operation: string
+  target: string
+  target_id: string | null
+  details: Detail[]
+  status: "waiting" | "approved"
+  changed: boolean
+  current_details: Detail[] | null
+  created_at: number
+  expires_at: number
+}
+type Entry = { kind: "call"; call: PendingCall } | { kind: "management"; call: ManagementCall }
+
+// What each management operation does, in the owner's words. No secret is ever shown here.
+const managementWhat: Record<string, string> = {
+  server_delete: "Delete an MCP server, with its tools, grants and pending approvals.",
+  profile_delete: "Delete an access profile and its grants.",
+  client_create: "Create an agent client with a new token. The token is shown only to the requesting agent, once.",
+  client_rotate: "Replace an agent client's token. The old token stops working at once. The new one is shown only to the requesting agent, once.",
+  client_revoke: "Revoke an agent client. Its token stops working at once.",
+}
+const managementTitle: Record<string, string> = {
+  server_delete: "Delete MCP server",
+  profile_delete: "Delete profile",
+  client_create: "Create agent client",
+  client_rotate: "Rotate agent client token",
+  client_revoke: "Revoke agent client",
+}
 
 export function ApprovalsPage() {
   return (
@@ -27,7 +59,7 @@ export function ApprovalsPage() {
 const refreshMs = 3000
 
 function WaitingCalls() {
-  const query = useQuery(async () => (await v1<{ requests: PendingCall[] }>("approvals/pending")).requests, { quiet: true })
+  const query = useQuery(async () => v1<{ requests: PendingCall[]; management: ManagementCall[] }>("approvals/pending"), { quiet: true })
   const { reload } = query
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>
@@ -44,11 +76,20 @@ function WaitingCalls() {
       clearTimeout(timer)
     }
   }, [reload])
-  // A call that leaves the list keeps its place, so no button moves under the pointer onto another call.
-  const seen = useRef(new Map<string, PendingCall>())
+  // Every request keeps the place it had when it first showed, so no card moves under the pointer. Updates reuse the place.
+  const seen = useRef(new Map<string, Entry>())
   const [decided, setDecided] = useState<Record<string, string>>({})
-  for (const call of query.data ?? []) seen.current.set(call.id, call)
-  const waiting = new Set((query.data ?? []).map((call) => call.id))
+  // What the owner did to a management request on this page, so its card changes at once, before the next refresh.
+  const [outcome, setOutcome] = useState<Record<string, "approved" | "rejected" | "withdrawn">>({})
+  const listed = new Set<string>()
+  for (const call of query.data?.requests ?? []) {
+    seen.current.set(call.id, { kind: "call", call })
+    listed.add(call.id)
+  }
+  for (const call of query.data?.management ?? []) {
+    seen.current.set(call.id, { kind: "management", call })
+    listed.add(call.id)
+  }
 
   const decide = async (call: PendingCall, action: "approve" | "reject") => {
     await v1(`approvals/pending/${call.id}/${action}`, "POST")
@@ -56,6 +97,12 @@ function WaitingCalls() {
       ...previous,
       [call.id]: action === "approve" ? "Approved. Ask the agent to repeat the same call within 5 minutes." : "Rejected.",
     }))
+    await reload()
+  }
+
+  const decideManagement = async (call: ManagementCall, action: "approve" | "reject" | "withdraw") => {
+    await v1(`management/approvals/${call.id}/${action === "approve" ? "approve" : "reject"}`, "POST")
+    setOutcome((previous) => ({ ...previous, [call.id]: action === "approve" ? "approved" : action === "withdraw" ? "withdrawn" : "rejected" }))
     await reload()
   }
 
@@ -75,10 +122,77 @@ function WaitingCalls() {
               description="When an agent makes a call that needs your approval, it appears here by itself."
             />
           )}
-          {[...seen.current.values()].map((call) => {
-            const open = waiting.has(call.id) && !decided[call.id]
+          {[...seen.current.entries()].map(([id, entry]) => {
+            const state = decided[id]
+            if (entry.kind === "management") {
+              const call = entry.call
+              const title = `${managementTitle[call.operation] ?? call.operation}: ${call.target}`
+              const rows = call.changed ? call.current_details ?? [] : call.details
+              const done = outcome[id]
+              const approved = done === "approved" || (!done && call.status === "approved")
+              return (
+                <Card key={id} role="group" aria-label={showHidden(title)}>
+                  <CardHeader>
+                    <CardTitle className="flex flex-wrap items-center gap-2 wrap-anywhere">
+                      {showHidden(title)}
+                      <Badge variant="destructive">Management</Badge>
+                    </CardTitle>
+                    <CardDescription className="wrap-anywhere">
+                      From {showHidden(call.requester)}, {formatAgo(call.created_at)}
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    <p className="text-sm">{managementWhat[call.operation] ?? "A management change."}</p>
+                    {call.changed && !done && (
+                      <p className="text-sm text-warning">
+                        The target changed after this request was made, so it cannot be approved. The values below are the current ones. Dismiss the request; the agent then repeats the call.
+                      </p>
+                    )}
+                    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
+                      {rows.map((row) => (
+                        <Fragment key={row.label}>
+                          <dt className="text-muted-foreground">{row.label}</dt>
+                          <dd className="wrap-anywhere">{showHidden(row.value)}</dd>
+                        </Fragment>
+                      ))}
+                    </dl>
+                    {done === "rejected" || done === "withdrawn" ? (
+                      <p className="text-sm text-muted-foreground">{done === "withdrawn" ? "Withdrawn. The agent cannot use this approval." : "Rejected."}</p>
+                    ) : !listed.has(id) ? (
+                      // Not listed any more: it expired or was decided elsewhere, even if it was approved on this page.
+                      // Right after Approve the list still holds the request, so Withdraw shows until the next refresh says otherwise.
+                      <p className="text-sm text-muted-foreground">No longer waiting. It expired or was decided elsewhere.</p>
+                    ) : call.changed && !done ? (
+                      <div className="flex flex-wrap justify-end gap-2">
+                        <ActionButton variant="outline" action={() => decideManagement(call, "reject")}>
+                          Dismiss
+                        </ActionButton>
+                      </div>
+                    ) : approved ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-sm">Approved. The agent can use it once, for 5 minutes.</p>
+                        <ActionButton variant="outline" action={() => decideManagement(call, "withdraw")}>
+                          Withdraw
+                        </ActionButton>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap justify-end gap-2">
+                        <ActionButton variant="outline" action={() => decideManagement(call, "reject")}>
+                          Reject
+                        </ActionButton>
+                        <ActionButton variant="destructive" action={() => decideManagement(call, "approve")}>
+                          Approve
+                        </ActionButton>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              )
+            }
+            const call = entry.call
+            const open = listed.has(id) && !state
             return (
-              <Card key={call.id} role="group" aria-label={showHidden(`${call.client}: ${call.server} ${call.tool}`)}>
+              <Card key={id} role="group" aria-label={showHidden(`${call.client}: ${call.server} ${call.tool}`)}>
                 <CardHeader>
                   <CardTitle className="flex flex-wrap items-center gap-2 wrap-anywhere">
                     {showHidden(call.server)}: {showHidden(call.tool)}
@@ -106,7 +220,7 @@ function WaitingCalls() {
                       )}
                     </div>
                   ) : (
-                    <p className="text-sm text-muted-foreground">{decided[call.id] ?? "No longer waiting. It expired, was decided elsewhere or access changed."}</p>
+                    <p className="text-sm text-muted-foreground">{state ?? "No longer waiting. It expired, was decided elsewhere or access changed."}</p>
                   )}
                 </CardContent>
               </Card>

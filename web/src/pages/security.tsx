@@ -155,7 +155,7 @@ export function SecurityPage() {
             New codes
           </Button>
         </Row>
-        <Row title="Gateway" status={stopped ? <Status tone="bad">Stopped</Status> : <Status tone="good">Running</Status>} description="Stop every tool call at once if something looks wrong.">
+        <Row title="Gateway" status={stopped ? <Status tone="bad">Stopped</Status> : <Status tone="good">Running</Status>} description="Stop every tool call at once if something looks wrong. Stopping also stops changes made through management; reads still work.">
           <Button variant={stopped ? "default" : "destructive"} onClick={() => stop(!stopped)}>
             {stopped ? "Resume gateway" : "Stop gateway"}
           </Button>

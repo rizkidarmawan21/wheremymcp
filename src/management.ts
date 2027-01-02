@@ -1,14 +1,16 @@
-import {randomBytes,randomUUID} from 'node:crypto';
+import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import type {FastifyInstance,FastifyRequest,HTTPMethods} from 'fastify';
 import {Server,createMcpHandler,type Tool,type CallToolResult} from '@modelcontextprotocol/server';
 import {z} from 'zod';
 import {Hub,hashToken,httpError,type OwnerGuard} from './core.js';
+import {managedChanges} from './grant-mark.js';
 import {clientKinds} from './clients.js';
+import {managementBucketFull,tokenOrigin} from './gateway/chat-confirm.js';
 
 type Scope='read'|'write'|'delete';
 type CredentialSource='client'|'legacy';
 type Manager={id:string;name:string;scopes:string;token_hash:string;status:string;expires_at:number|null;source:CredentialSource};
-type Dispatch={id:string;hash:string;scope:Scope;method:HTTPMethods;url:string;source:CredentialSource};
+type Dispatch={id:string;hash:string;scope:Scope;method:HTTPMethods;url:string;source:CredentialSource;approved?:boolean};
 // Owner REST accepts delegation only through an exact one-use in-process ticket, never a management bearer header.
 const dispatchTickets=new Map<string,Dispatch>();
 const dispatchRequests=new WeakMap<FastifyRequest,Dispatch>();
@@ -28,6 +30,8 @@ function requireManager(hub:Hub,request:FastifyRequest,source:CredentialSource='
  hub.db.prepare(source==='legacy'?'UPDATE management_client SET last_used=? WHERE id=?':'UPDATE client SET last_used=? WHERE id=?').run(Date.now(),row.id);return {...row,source};
 }
 function authorize(hub:Hub,context:Dispatch,scope:Scope=context.scope):void{
+ // Checked on every call, also after an await: a change that was in flight when the emergency stop began is refused.
+ if(context.method!=='GET'&&emergencyStopped(hub))throw httpError(403,emergencyStopMessage);
  const row=hub.db.prepare(context.source==='legacy'?'SELECT * FROM management_client WHERE id=?':'SELECT token_hash,status,expires_at,management_scopes AS scopes FROM client WHERE id=?').get(context.id) as Manager|undefined;
  if(!row||row.token_hash!==context.hash||row.status!=='active'||(row.expires_at!==null&&row.expires_at<=Date.now()))throw httpError(401,'Management token is invalid or expired');
  if(!JSON.parse(row.scopes).includes(scope))throw httpError(403,'Management scope required: '+scope);
@@ -58,9 +62,15 @@ export function managementApiGuard(hub:Hub,owner:OwnerGuard):OwnerGuard{
   const context=dispatchRequests.get(request);
   if(!context)return (owner as any)(request,reply);
   if(request.method!==context.method||request.url!==context.url)throw httpError(403,'Management dispatch target mismatch');
+  if(request.method!=='GET'&&emergencyStopped(hub))throw httpError(403,emergencyStopMessage);
   authorize(hub,context);
  };
 }
+export const emergencyStopMessage='Emergency stop is active. Management changes are refused until it is turned off; reads still work.';
+export const emergencyStopped=(hub:Hub):boolean=>['true','1'].includes(hub.setting('emergency_stop')??'false');
+// Management operations that wait for the owner on the Approvals page. The REST route refuses a delegated call unless
+// callManagementTool passed an approval it consumed, so no other path reaches them.
+export function assertManagementApproved(request:FastifyRequest):void{const context=dispatchRequests.get(request);if(context&&!context.approved)throw httpError(403,'Owner approval required for this management operation');}
 
 type Operation={name:string;scope:Scope;description:string;schema:z.ZodType;method:HTTPMethods;url:(input:any)=>string;body?:(input:any,hub:Hub)=>unknown;result?:(value:any,input:any)=>unknown};
 const fixed=(url:string)=>()=>url;
@@ -101,6 +111,70 @@ const operations:Operation[]=[
  {name:'audit_list',scope:'read',description:'Read bounded audit events without tool arguments, results or secrets.',schema:z.object({limit:z.number().int().min(1).max(100).default(25),cursor:z.string().max(256).optional(),principal:z.string().max(160).optional()}).strict(),method:'GET',url:input=>'/api/v1/audit?'+new URLSearchParams(Object.fromEntries(Object.entries(input).map(([k,v])=>[k,String(v)]))).toString()},
 ];
 
+// Memory only, like the gateway's waiting calls: a restart drops them, so nothing here can run on an older or newer release.
+// A request holds the arguments and the resolved details the owner reads. It never holds a secret.
+const gatedOperations=new Set(['server_delete','profile_delete','client_create','client_rotate','client_revoke']);
+const managementApprovalWaitMs=10*60_000,managementApprovalUseMs=5*60_000,managementApprovalsPerRequester=5,managementApprovalsTotal=25;
+export type Detail={label:string;value:string};
+export type ManagementApproval={id:string;key:string;requester:string;requesterName:string;operation:string;input:Record<string,unknown>;targetId:string|null;target:string;details:Detail[];snapshot:string;changed:boolean;currentDetails:Detail[]|null;status:'waiting'|'approved';createdAt:number;expiresAt:number};
+const managementApprovalStores=new WeakMap<Hub,Map<string,ManagementApproval>>();
+const approvalStore=(hub:Hub)=>{let store=managementApprovalStores.get(hub);if(!store){store=new Map();managementApprovalStores.set(hub,store);}const now=Date.now();for(const[key,entry]of store)if(entry.expiresAt<=now)store.delete(key);return store;};
+const stableJson=(value:unknown):string=>Array.isArray(value)?'['+value.map(stableJson).join(',')+']':value&&typeof value==='object'?'{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+stableJson((value as Record<string,unknown>)[k])).join(',')+'}':JSON.stringify(value)??'null';
+const approvalKey=(requester:string,operation:string,input:unknown)=>createHash('sha256').update(stableJson({requester,operation,input})).digest('base64url');
+// What the owner reads, resolved from the database: names, URLs, kinds and ids. Never a token or a secret value.
+export function describeOperation(hub:Hub,operation:string,input:any):{targetId:string|null;target:string;details:Detail[]}{
+ const row=(table:string,cols:string)=>hub.db.prepare(`SELECT ${cols} FROM ${table} WHERE id=?`).get(input.id) as any;
+ const profileName=(id:string|undefined)=>id===undefined?'none':((hub.db.prepare('SELECT name FROM profile WHERE id=?').pluck().get(id) as string|undefined)??'(not found)');
+ if(operation==='server_delete'){
+  const u=row('upstream','name,url');const name=u?.name??'(not found)';
+  const details:Detail[]=[{label:'Server',value:name},{label:'URL',value:u?.url??'(not found)'},{label:'ID',value:input.id}];
+  // What management changed before this request, with the value it had before.
+  const changes=managedChanges(hub,input.id);if(changes.length)details.push({label:'Changed by management',value:changes.map(change=>`${change.field} was ${change.from}`).join('; ')});
+  return {targetId:input.id,target:name,details};
+ }
+ if(operation==='profile_delete'){const p=row('profile','name');const name=p?.name??'(not found)';const clients=hub.db.prepare('SELECT count(*) FROM client WHERE profile_id=?').pluck().get(input.id) as number;return {targetId:input.id,target:name,details:[{label:'Profile',value:name},{label:'ID',value:input.id},{label:'Clients using it',value:String(clients)},{label:'Clients move to',value:profileName(input.replacement_profile_id)}]};}
+ if(operation==='client_create')return {targetId:null,target:String(input.name),details:[{label:'Name',value:String(input.name)},{label:'Kind',value:String(input.kind)},{label:'Profile',value:profileName(input.profile_id)},{label:'Expires',value:input.ttl_days===undefined?'never':`in ${input.ttl_days} days`}]};
+ const c=row('client','name,kind,status');const name=c?.name??'(not found)';
+ return {targetId:input.id,target:name,details:[{label:'Client',value:name},{label:'Kind',value:c?.kind??'-'},{label:'Status',value:c?.status??'-'},{label:'ID',value:input.id}]};
+}
+const snapshotOf=(described:{targetId:string|null;details:Detail[]})=>JSON.stringify([described.targetId,described.details]);
+// Checks one request against the database again. A changed target is flagged and stays flagged, so the card never changes shape under the pointer.
+function revalidate(hub:Hub,entry:ManagementApproval):void{
+ const current=describeOperation(hub,entry.operation,entry.input);
+ if(snapshotOf(current)!==entry.snapshot)entry.changed=true;
+ entry.currentDetails=entry.changed?current.details:null;
+}
+export function clearManagementApprovals(hub:Hub):void{managementApprovalStores.get(hub)?.clear();}
+// A client whose token was revoked or replaced: its waiting and approved requests go with it.
+export function clearManagementRequests(hub:Hub,requesterId:string):void{const store=approvalStore(hub);for(const[key,entry]of store)if(entry.requester===requesterId)store.delete(key);}
+// Owner view. Revalidates each request first, so a changed target is flagged on the page.
+export function managementApprovals(hub:Hub):Array<Omit<ManagementApproval,'key'|'requester'|'input'|'snapshot'>>{
+ return [...approvalStore(hub).values()].map(entry=>{revalidate(hub,entry);const {key:_key,requester:_requester,input:_input,snapshot:_snapshot,...view}=entry;return view;});
+}
+export type Decision='ok'|'missing'|'changed';
+// approve: only a waiting request whose target has not changed. reject: any request, approved ones too (a withdrawal).
+export function decideManagementApproval(hub:Hub,id:string,approve:boolean):Decision{
+ const store=approvalStore(hub),entry=[...store.values()].find(item=>item.id===id);
+ if(!entry||(approve&&entry.status!=='waiting'))return 'missing';
+ if(approve){revalidate(hub,entry);if(entry.changed)return 'changed';entry.status='approved';entry.expiresAt=Date.now()+managementApprovalUseMs;return 'ok';}
+ store.delete(entry.key);return 'ok';
+}
+// Takes the owner's approval for this exact call from this requester, once. A call without one creates a request.
+// A request whose target changed since it was made is replaced by a new one, with the new values on the page.
+function takeManagementApproval(hub:Hub,manager:Manager,operation:string,input:Record<string,unknown>):{status:'approved'|'waiting';targetId:string|null}{
+ const key=approvalKey(manager.id,operation,input),store=approvalStore(hub),entry=store.get(key),described=describeOperation(hub,operation,input);
+ if(entry&&!entry.changed&&entry.snapshot===snapshotOf(described)){
+  if(entry.status==='approved'){store.delete(key);return {status:'approved',targetId:entry.targetId};}
+  return {status:'waiting',targetId:entry.targetId};
+ }
+ if(entry)store.delete(key);
+ const requester=[...store.values()].filter(item=>item.requester===manager.id).length;
+ if(requester>=managementApprovalsPerRequester||store.size>=managementApprovalsTotal)throw httpError(429,'Too many management requests are waiting. Ask the owner to decide on them under Approvals.');
+ const now=Date.now();
+ store.set(key,{id:randomUUID(),key,requester:manager.id,requesterName:manager.name,operation,input,targetId:described.targetId,target:described.target,details:described.details,snapshot:snapshotOf(described),changed:false,currentDetails:null,status:'waiting',createdAt:now,expiresAt:now+managementApprovalWaitMs});
+ return {status:'waiting',targetId:described.targetId};
+}
+
 function namedOperations(hub:Hub,source:CredentialSource):Map<string,Operation>{
  if(source==='legacy')return new Map(operations.map(operation=>[operation.name,operation]));
  // Imported provider names predate this namespace; preserve them and alias the built-in tool instead.
@@ -116,10 +190,20 @@ export function listManagementTools(hub:Hub,req:FastifyRequest,source:Credential
 export async function callManagementTool(app:FastifyInstance,hub:Hub,req:FastifyRequest,name:string,args:unknown,source:CredentialSource='legacy'):Promise<CallToolResult>{
  const manager=requireManager(hub,req,source),operation=namedOperations(hub,source).get(name);
  if(!operation||!JSON.parse(manager.scopes).includes(operation.scope)){hub.audit({principal:'management:'+manager.id,action:'management.tool.call',resource:operation?.name??'unknown',outcome:'deny',detail:'scope_or_tool_denied'});return {isError:true,content:[{type:'text',text:'Unknown tool or management scope denied'}]};}
+ if(operation.scope!=='read'&&emergencyStopped(hub)){hub.audit({principal:'management:'+manager.id,action:'management.tool.call',resource:operation.name,outcome:'deny',detail:'emergency_stop'});return {isError:true,content:[{type:'text',text:emergencyStopMessage}]};}
  try{
   const input=operation.schema.parse(args??{}),url=operation.url(input),body=operation.body?.(input,hub);
+  let approved=false;
+  if(gatedOperations.has(operation.name)){
+   const taken=takeManagementApproval(hub,manager,operation.name,input as Record<string,unknown>);
+   if(taken.status==='waiting'){
+    hub.audit({principal:'management:'+manager.id,action:'management.approval.request',resource:taken.targetId??operation.name,outcome:'deny',detail:operation.name});
+    return {isError:true,content:[{type:'text',text:'The owner must approve this exact operation on the Approvals page, then repeat the same call with the same arguments. Nothing was changed.'}]};
+   }
+   approved=true;hub.audit({principal:'management:'+manager.id,action:'management.approval.use',resource:taken.targetId??operation.name,detail:operation.name});
+  }
   const ticket=randomBytes(32).toString('base64url');
-  dispatchTickets.set(ticket,{id:manager.id,hash:manager.token_hash,scope:operation.scope,method:operation.method,url,source});
+  dispatchTickets.set(ticket,{id:manager.id,hash:manager.token_hash,scope:operation.scope,method:operation.method,url,source,approved});
   let result;
   try{result=await app.inject({method:operation.method,url,headers:{host:new URL(hub.config.origin).host,'x-wheremymcp-dispatch':ticket},...(body===undefined?{}:{payload:body as Record<string,unknown>})});}finally{dispatchTickets.delete(ticket);}
   const payload=result.json();
@@ -151,15 +235,44 @@ export async function registerManagement(app:FastifyInstance,hub:Hub,owner:Owner
   return reply.code(201).send({client:publicManager(hub.db.prepare(`SELECT ${publicColumns} FROM management_client WHERE id=?`).get(id)),token,endpoint,config:configSnippet});
  });
  app.post('/api/v1/management/clients/:id/revoke',ownerRoute,async request=>{
-  const target=id.parse((request.params as any).id);if(!hub.db.prepare("UPDATE management_client SET status='revoked' WHERE id=?").run(target).changes)throw httpError(404,'Management client not found');
+  const target=id.parse((request.params as any).id);if(!hub.db.prepare("UPDATE management_client SET status='revoked' WHERE id=?").run(target).changes)throw httpError(404,'Management client not found');clearManagementRequests(hub,target);
   hub.audit({principal:'owner',action:'management.client.revoke',resource:target});return {ok:true};
  });
  app.post('/api/v1/management/clients/:id/rotate',stepUpRoute,async request=>{
   const target=id.parse((request.params as any).id),body=reauth.parse(request.body);await stepUp(request,body);
   const row=hub.db.prepare('SELECT expires_at,status FROM management_client WHERE id=?').get(target) as {expires_at:number;status:string}|undefined;
   if(!row)throw httpError(404,'Management client not found');if(row.expires_at<=Date.now()||row.status!=='active')throw httpError(409,'Issue a new token for a revoked or expired management client');
-  const token='wmm_'+randomBytes(32).toString('base64url');hub.db.prepare('UPDATE management_client SET token_hash=? WHERE id=?').run(hashToken(token),target);
+  const token='wmm_'+randomBytes(32).toString('base64url');hub.db.prepare('UPDATE management_client SET token_hash=? WHERE id=?').run(hashToken(token),target);clearManagementRequests(hub,target);
   hub.audit({principal:'owner',action:'management.client.rotate',resource:target});return {token,endpoint,config:configSnippet};
+ });
+ const ownerOnlyRoute=(request:FastifyRequest)=>{if(isDelegated(request))throw httpError(403,'Owner session required');};
+ app.post('/api/v1/management/approvals/:id/approve',ownerRoute,async request=>{
+  ownerOnlyRoute(request);const target=id.parse((request.params as any).id);const entry=managementApprovals(hub).find(item=>item.id===target);
+  const decision=decideManagementApproval(hub,target,true);
+  if(decision==='changed')throw httpError(409,'The target changed after this request was made. It cannot be approved; dismiss it, and the agent repeats the call to see the new values.');
+  if(decision!=='ok')throw httpError(404,'This request is no longer waiting. It expired, or it was decided already.');
+  hub.audit({principal:'owner',action:'management.approval.create',resource:entry?.targetId??entry?.operation??target,detail:entry?.operation});return {approved:true};
+ });
+ // Rejects a waiting request, or withdraws one the owner approved but the agent has not used yet. Also dismisses a changed request.
+ app.post('/api/v1/management/approvals/:id/reject',ownerRoute,async request=>{
+  ownerOnlyRoute(request);const target=id.parse((request.params as any).id);const entry=managementApprovals(hub).find(item=>item.id===target);
+  if(decideManagementApproval(hub,target,false)!=='ok')throw httpError(404,'This request is no longer waiting. It expired, or it was decided already.');
+  const withdrawn=entry?.status==='approved';
+  hub.audit({principal:'owner',action:withdrawn?'management.approval.withdraw':'management.approval.reject',resource:entry?.targetId??entry?.operation??target,detail:entry?.operation});return {rejected:true,withdrawn};
+ });
+ // Ends the access of every agent client a management client issued. Clients the owner made, and management clients
+ // themselves, are left alone. A client whose issuer is not on record is reported as unknown, not revoked.
+ app.post('/api/v1/clients/revoke-management-issued',stepUpRoute,async request=>{
+  ownerOnlyRoute(request);const body=reauth.extend({confirm:z.literal(true)}).strict().parse(request.body);await stepUp(request,body);
+  const managementFull=managementBucketFull(hub);
+  const active=hub.db.prepare("SELECT id,token_hash FROM client WHERE status='active'").all() as {id:string;token_hash:string}[];
+  const issued=active.filter(row=>tokenOrigin(hub,row.id,row.token_hash,managementFull)==='management').map(row=>row.id);
+  const unknown=active.filter(row=>tokenOrigin(hub,row.id,row.token_hash,managementFull)==='unknown').length;
+  hub.db.transaction(()=>{
+   for(const clientId of issued){hub.db.prepare("UPDATE client SET status='revoked' WHERE id=?").run(clientId);clearManagementRequests(hub,clientId);hub.db.prepare('DELETE FROM approval WHERE client_id=?').run(clientId);hub.audit({principal:'owner',action:'client.revoke',resource:clientId,detail:'management_issued'});}
+  })();
+  hub.audit({principal:'owner',action:'client.revoke_management_issued',resource:'management',detail:`revoked=${issued.length};unknown=${unknown}`});
+  return {revoked:issued.length,unknown};
  });
  app.route({method:['GET','POST','DELETE'],url:'/mcp/manage',bodyLimit:hub.config.maxBodyBytes,preHandler:async request=>{requireManager(hub,request);},handler:async(req,reply)=>{
  if(req.method!=='POST')return reply.code(405).send({error:'method_not_allowed'});

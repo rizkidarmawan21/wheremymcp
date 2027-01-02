@@ -12,6 +12,12 @@ export interface Server {
   created_at: number
   write_policy: "approve" | "allow"
   chat_confirm: boolean
+  /** True after management changed its URL or account: its tools need a grant from the owner again. */
+  grant_required?: boolean
+  /** Why the owner must review it: a change by management, or an import. */
+  grant_reason?: 'management' | 'import'
+  /** What management changed, with the value before the change. */
+  managed_changes?: { field: string; from: string; at: number }[]
   /** Set for a server that the gateway starts itself. `env` lists names; values never leave the gateway. */
   launch?: { command: string; args: string[]; env: string[] }
 }
@@ -47,6 +53,8 @@ export interface Connection {
 export interface Profile {
   id: string
   name: string
+  /** Servers that management changed and the owner must grant again. Set by the profile list. */
+  review?: { id: string; name: string; reason?: 'management' | 'import' }[]
   slug: string
   is_default: number
 }
