@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { MoreHorizontalIcon, PlusIcon, ServerIcon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -15,18 +15,21 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { ApiError, useQuery, v1 } from "@/lib/api"
 import { plural } from "@/lib/format"
 import { draftOf, draftToJson, credentialArgs, parseServerJson, savedPlaceholder, type Draft } from "@/lib/server-json"
+import { accessPlan, editEffect, grantCoverage, launchChanged, sendsWritePolicy, type AccessRead } from "@/lib/server-edit"
 import { serverAddress, serverReady, usable, type Connection, type Grant, type Profile, type Server, type Tool } from "@/lib/types"
 
 const states: Record<string, [Tone, string]> = {
   active: ["good", "Active"],
-  pending_review: ["warn", "Needs approval"],
-  registered: ["warn", "Needs approval"],
+  // Paused by a new server, an edit or an error refresh: its tools must be enabled again before they run.
+  pending_review: ["warn", "Paused, enable its tools"],
+  registered: ["warn", "Paused, enable its tools"],
   error: ["bad", "Error"],
   disabled: ["neutral", "Disabled"],
 }
 export const ServerStatus = ({ status }: { status: string }) => {
   const [tone, label] = states[status] ?? ["neutral", status]
-  return <Status tone={tone}>{label}</Status>
+  // Below sm the words wrap, so a long status does not push the row's Actions button off the screen.
+  return <Status tone={tone} className="h-auto max-w-full py-0.5 whitespace-normal text-left sm:h-5.5 sm:py-0 sm:whitespace-nowrap [&>svg]:shrink-0">{label}</Status>
 }
 
 const writesField: FieldSpec = {
@@ -78,6 +81,18 @@ async function grantToDefault(serverIds: string[]) {
   await v1(`profiles/${profile.id}/grants`, "PUT", { grants: [...next.values()] })
 }
 
+/** What the Default profile can already reach among these servers' tools. A server without tools counts as empty. */
+async function defaultAccess(servers: Server[]): Promise<AccessRead> {
+  const [{ profiles }, { tools }] = await Promise.all([v1<{ profiles: Profile[] }>("profiles"), v1<{ tools: Tool[] }>("tools")])
+  const profile = profiles.find((item) => item.is_default)
+  if (!profile) return { kind: "none" }
+  const ids = servers.map((server) => server.id)
+  const listed = tools.filter((tool) => ids.includes(tool.upstream_id))
+  const empty = ids.filter((id) => !listed.some((tool) => tool.upstream_id === id)).length
+  const { grants } = await v1<{ grants: Grant[] }>(`profiles/${profile.id}`)
+  return { kind: "read", ...grantCoverage(listed, grants), empty }
+}
+
 /** Reads NAME=value lines. While editing, a line with only a name keeps the stored value. */
 function parseEnv(lines: string[], stored: string[] = []) {
   return Object.fromEntries(
@@ -91,8 +106,6 @@ function parseEnv(lines: string[], stored: string[] = []) {
   )
 }
 const isCommand = (values: Record<string, unknown>) => values.transport === "stdio"
-const launchChanged = ({ launch }: Server) => (values: Record<string, unknown>) =>
-  !!launch && (values.command !== launch.command || values.args !== launch.args.join("\n") || values.env !== launch.env.join("\n"))
 
 /** The server fields that the JSON replaces. Account, timeout, trust and the owner fields stay in both modes. */
 const serverFields = ["transport", "command", "args", "env", "url"]
@@ -123,13 +136,47 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
   const shownValues = mode === "json" && parsed?.ok ? { ...values, ...draftOf(parsed.spec) } : values
   const stdio = !!expect || shownValues.transport === "stdio"
   const args: string[] = mode === "json" ? (parsed?.ok ? parsed.spec.args ?? [] : []) : String(values.args ?? "").split("\n").filter((line) => line.trim())
+  // A save that resets write approval shows the switch off until the owner switches it on in this edit. So the switch
+  // never looks on while the save will end it off, and a revert of the URL, account or command shows it on again.
+  const effect = server && editEffect(server, shownValues)
+  const resets = !!effect?.resetsWrites
+  const [touched, setTouched] = useState(false)
+  // A reset starts a new choice: an earlier switch of this dialog does not carry to the new URL, account or command.
+  useEffect(() => {
+    if (resets) setTouched(false)
+  }, [resets])
+  // A save that pauses the server turns Confirm deletes in chat off (in src/gateway/index.ts), so its switch is locked off.
+  const locksChat = !!effect?.pauses
+  const formValues = {
+    ...shownValues,
+    ...(resets && !touched ? { allow_writes: false } : {}),
+    ...(locksChat ? { chat_confirm: false } : {}),
+  }
+  const formFields = locksChat ? fields.map((field) => (field.name === "chat_confirm" ? { ...field, disabled: true } : field)) : fields
   const notes = [
     ...(mode === "json" && parsed?.ok && parsed.ignored.length ? [`Ignored: ${parsed.ignored.join(", ")}. They are not sent.`] : []),
     ...(mode === "json" && parsed?.ok && parsed.removed.length ? [`Saved variables left out are removed: ${parsed.removed.join(", ")}.`] : []),
     ...(stdio && credentialArgs(args).length ? [`Argument ${credentialArgs(args).join(", ")} looks like a credential. Put it in Environment variables instead, so it stays out of the command line.`] : []),
+    // A disabled server stays disabled through a save: only its owner enables it again.
+    ...(effect?.pauses && server?.status !== "disabled" ? ["Saving pauses this server. Enable its tools again after saving."] : []),
+    ...(resets
+      ? [
+          formValues.allow_writes
+            ? "After you enable its tools again, write and delete tools run without asking."
+            : 'This edit turns off "Let write and delete tools run without asking". After you enable its tools again, they need approval.',
+        ]
+      : []),
+    ...(effect?.clearsChat
+      ? [
+          formValues.allow_writes
+            ? "This edit also turns off Confirm deletes in chat. Turn it on again after saving."
+            : "This edit also turns off Confirm deletes in chat, so deletes wait on the Approvals page. Turn it on again after saving.",
+        ]
+      : []),
+    ...(effect?.pauses && !server?.chat_confirm && !formValues.allow_writes ? ["Confirm deletes in chat stays off in this edit. Turn it on again after saving."] : []),
   ]
   const configHint = server ? `Saved variables show as ${savedPlaceholder}. Leave that text in place to keep the saved value.` : "One server. Its settings are read from here when you submit."
-  const shownFields = mode === "json" ? jsonFields(fields).map((field) => (field.name === "config" ? { ...field, hint: configHint } : field)) : fields
+  const shownFields = mode === "json" ? jsonFields(formFields).map((field) => (field.name === "config" ? { ...field, hint: configHint } : field)) : formFields
 
   // Switching never refuses or wipes input. An unchanged generated JSON switches without parsing. A JSON that is
   // not valid switches too, and keeps its text: it is shown again on the next switch to JSON, and the Form keeps its values.
@@ -193,10 +240,51 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
           {note}
         </p>
       ))}
-      <Form submit={submit} fields={shownFields} values={shownValues} onChange={(name, value) => setValues((previous) => ({ ...previous, [name]: value }))} onSubmit={submitForm}>
+      <Form
+        submit={submit}
+        fields={shownFields}
+        values={formValues}
+        onChange={(name, value) => {
+          if (name === "allow_writes") setTouched(true)
+          setValues((previous) => ({ ...previous, [name]: value }))
+        }}
+        onSubmit={submitForm}
+      >
         {(values) => (server && values.chat_confirm && !values.allow_writes ? <ChatConfirmClients server={server} /> : null)}
       </Form>
     </div>
+  )
+}
+
+/** The enable dialog. It opens at once and reads the Default profile's access inside it, before the switch is shown. */
+function EnableTools({ servers, onSubmit }: { servers: Server[]; onSubmit: (values: any) => Promise<unknown> }) {
+  const [read, setRead] = useState<AccessRead | undefined>()
+  useEffect(() => {
+    let live = true
+    defaultAccess(servers).then(
+      (value) => {
+        if (live) setRead(value)
+      },
+      () => {
+        if (live) setRead({ kind: "failed" })
+      }
+    )
+    return () => {
+      live = false
+    }
+  }, [servers])
+  if (!read) return <p role="status" className="text-sm text-muted-foreground">Reading the Default profile's access.</p>
+  const plan = accessPlan(read)
+  return (
+    <Form
+      submit="Enable tools"
+      fields={[
+        { name: "trust", label: servers.length === 1 ? "I trust this server" : "I trust these servers", type: "checkbox", required: true, hint: "Their own descriptions decide which tools read, write or delete." },
+        { ...writesField, value: servers.every((server) => server.write_policy === "allow") },
+        ...(plan.show ? ([{ name: "grant", label: "Give the Default profile access", type: "switch", value: false, hint: plan.hint }] satisfies FieldSpec[]) : []),
+      ]}
+      onSubmit={onSubmit}
+    />
   )
 }
 
@@ -310,13 +398,8 @@ export function ServersPage() {
       title: servers.length === 1 ? `Enable tools of ${servers[0]!.name}` : `Enable tools of ${servers.length} servers`,
       description: "This reads the current tool list and enables every tool in it. Tools that change later are paused until you enable them again.",
       body: (
-        <Form
-          submit="Enable tools"
-          fields={[
-            { name: "trust", label: servers.length === 1 ? "I trust this server" : "I trust these servers", type: "checkbox", required: true, hint: "Their own descriptions decide which tools read, write or delete." },
-            { ...writesField, value: servers.every((server) => server.write_policy === "allow") },
-            { name: "grant", label: "Give the Default profile access", type: "switch", value: false },
-          ]}
+        <EnableTools
+          servers={servers}
           onSubmit={async ({ trust, allow_writes, grant }) => {
             if (!trust) throw new Error("Confirm that you trust the server first.")
             const failed: string[] = []
@@ -349,9 +432,12 @@ export function ServersPage() {
   const edit = (server: Server) =>
     open({
       title: `Edit ${server.name}`,
-      description: server.launch
-        ? "A new command, argument or variable needs your password and pauses the server until you enable its tools again."
-        : "A new URL, account or private address pauses the server until you enable its tools again.",
+      description:
+        server.status === "disabled"
+          ? "The server stays disabled after saving. The changes listed below still apply."
+          : server.launch
+            ? "A new command, argument or variable needs your password and pauses the server until you enable its tools again."
+            : "A new URL, account or private address pauses the server until you enable its tools again.",
       body: (
         <ServerForm
           submit="Save changes"
@@ -364,17 +450,22 @@ export function ServersPage() {
             else for (const key of ["command", "args", "env"]) delete data[key]
             const changed = "url" in data ? { ...data, connection_id: data.connection_id ?? null } : data
             const moved = relaunched || ("url" in data && (data.url !== server.url || (data.connection_id ?? null) !== server.connection_id))
+            // The switch is sent as shown, so a pause that resets the policy is the one the form said before saving.
             const policy = allow_writes ? "allow" : "approve"
             // Trust does not carry over to a new endpoint unless it was chosen in this same edit.
             const { upstream } = await v1<{ upstream: Server }>(`upstreams/${server.id}`, "PATCH", {
               ...changed,
-              ...(moved && policy === server.write_policy ? {} : { write_policy: policy }),
+              ...(sendsWritePolicy(server, !!allow_writes, moved) ? { write_policy: policy } : {}),
               ...(chat_confirm === server.chat_confirm ? {} : { chat_confirm }),
             })
             close()
-            const paused = moved || ("allowed_private_ips" in data && JSON.stringify(data.allowed_private_ips) !== JSON.stringify(server.allowed_private_ips))
-            const reset = allow_writes && upstream.write_policy === "approve"
-            toast.success(paused ? `Server saved. It is paused until you use "Enable tools".${reset ? " Write and delete tools need approval again." : ""}${chat_confirm && !upstream.chat_confirm ? " Confirm deletes in chat is off again." : ""}` : "Server saved.")
+            const paused = server.status !== "disabled" && (moved || ("allowed_private_ips" in data && JSON.stringify(data.allowed_private_ips) !== JSON.stringify(server.allowed_private_ips)))
+            const reset = server.write_policy === "allow" && upstream.write_policy === "approve"
+            // A disabled server is not paused, but a save still resets these settings, so the toast says so.
+            const lead = server.status === "disabled" ? "Server saved. It stays disabled." : paused ? 'Server saved. It is paused until you use "Enable tools".' : "Server saved."
+            const resetNote = reset ? "Write and delete tools need approval again." : ""
+            const chatNote = server.chat_confirm && !upstream.chat_confirm ? "Confirm deletes in chat is off again." : ""
+            toast.success([lead, resetNote, chatNote].filter(Boolean).join(" "))
             await query.reload()
           }}
         />

@@ -92,9 +92,9 @@ const tones = {
   neutral: <CircleMinusIcon />,
 }
 export type Tone = keyof typeof tones
-export function Status({ tone, children }: { tone: Tone; children: ReactNode }) {
+export function Status({ tone, children, className }: { tone: Tone; children: ReactNode; className?: string }) {
   return (
-    <Badge variant="outline" className="h-5.5 pl-1.5 [&>svg]:size-3.5!">
+    <Badge variant="outline" className={cn("h-5.5 pl-1.5 [&>svg]:size-3.5!", className)}>
       {tones[tone]}
       {children}
     </Badge>
