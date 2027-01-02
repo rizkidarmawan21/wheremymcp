@@ -192,7 +192,7 @@ export class AlertChannel {
       this.start();
       return;
     }
-    this.hold(alert, title, now);
+    this.hold(alert, title, now, event.resource);
   }
 
   /** The test message goes once, without the queue. It answers whether the stored target accepts messages. */
@@ -223,9 +223,10 @@ export class AlertChannel {
     return this.rows.reduce((sum, row) => sum + row.count, 0) + [...this.overflow.values()].reduce((sum, count) => sum + count, 0);
   }
 
-  private hold(alert: Alert, title: string, now: number): void {
+  private hold(alert: Alert, title: string, now: number, resource?: string): void {
     const line = fields(alert, now).join(', ');
-    const key = [title, alert.client, alert.server, alert.tool, alert.item].map(part => clean(part ?? '', 200)).join('\u0000');
+    // Repeats share a line only from the same resource and address; another address or resource keeps its own line.
+    const key = [title, resource, alert.ip, alert.client, alert.server, alert.tool, alert.item].map(part => clean(part ?? '', 200)).join('\u0000');
     const row = this.rows.find(entry => entry.key === key);
     if (row) { row.count++; row.line = line; row.at = now; return; }
     if (alert.kind.startsWith('delete.') && this.rows.filter(entry => entry.title === title).length >= deleteRowsPerTitle) {
@@ -243,8 +244,17 @@ export class AlertChannel {
     this.lastSummary = now;
     const header = `wheremymcp: alerts held back by the flood limit. Pending in total: ${this.pending()}.\nTime: ${new Date(now).toISOString()}`;
     const titles = [...new Set(this.rows.map(row => row.title))];
-    const newest = new Map(titles.map(title => [title, this.rows.filter(row => row.title === title).sort((a, b) => b.at - a.at)]));
-    // Round robin: each title's newest row in turn, so every kind appears before any kind repeats.
+    // Within a title, the order alternates newest and oldest, so a summary shows both ends of a long run.
+    const alternate = (list: Row[]): Row[] => {
+      const out: Row[] = [];
+      for (let low = 0, high = list.length - 1; low <= high; ) {
+        out.push(list[low++]!);
+        if (low <= high) out.push(list[high--]!);
+      }
+      return out;
+    };
+    const newest = new Map(titles.map(title => [title, alternate(this.rows.filter(row => row.title === title).sort((a, b) => b.at - a.at))]));
+    // Round robin: each title's next row in turn, so every kind appears before any kind repeats.
     const order: Row[] = [];
     for (let depth = 0; ; depth++) {
       let any = false;

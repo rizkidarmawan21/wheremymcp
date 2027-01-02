@@ -9,7 +9,7 @@ import {Hub} from '../src/core.js';
 import {loadConfig} from '../src/config.js';
 import {createApp} from '../src/app.js';
 import {exportConfig} from '../src/backup.js';
-import {AlertChannel,alertsFor,attachAlerts,clean} from '../src/alerts.js';
+import {AlertChannel,alertsFor,attachAlerts,clean,requestIp} from '../src/alerts.js';
 import {callManagementTool} from '../src/management.js';
 
 const password='Alerts-test-password-123!';
@@ -450,4 +450,38 @@ test('a delegated audit read shows no address for a new or refused token, as the
  assert.ok(!delegatedText.includes('203.0.113.77')&&!delegatedText.includes('203.0.113.78'),delegatedText);
  const owner=await f.owner('GET','/api/v1/audit?limit=100');
  assert.ok(owner.body.includes('203.0.113.77')&&owner.body.includes('203.0.113.78'));
+});
+
+test('within a kind the summary alternates newest and oldest', async t=>{
+ const s=stub();const f=await fixture(t,s.fetcher);
+ await enable(f,s,true,{token,chat_id:chatId});
+ f.hub.audit({principal:'management:m1',action:'upstream.delete',resource:'x',label:'Sent first'});
+ for(let i=0;i<6;i++)f.hub.audit({principal:'management:m1',action:'upstream.delete',resource:'x',label:`Server ${i}`});
+ await until(()=>s.calls.length>=1,'first message');
+ // Set the times by hand: Server 5 is the newest, Server 0 the oldest.
+ for(const row of (f.channel as any).rows as Array<{key:string;at:number}>)row.at=Number(row.key.includes('Server 0')?0:1000*(Number(/Server (\d)/.exec(row.key)?.[1])));
+ (f.channel as any).flushSummary(Date.now()+11*60_000);
+ await until(()=>s.calls.some(c=>String(c.body.text).includes('Management deleted an item')&&String(c.body.text).startsWith('wheremymcp: alerts held back')),'summary');
+ const summary=s.calls.map(c=>String(c.body.text)).find(text=>text.startsWith('wheremymcp: alerts held back'))!;
+ const order=summary.split('\n').filter(line=>line.startsWith('- ')).map(line=>/Item: (Server \d)/.exec(line)?.[1]);
+ assert.deepEqual(order,['Server 5','Server 0','Server 4','Server 1','Server 3','Server 2'],summary);
+});
+
+test('repeats from another address or another resource keep their own line', async t=>{
+ const s=stub();const f=await fixture(t,s.fetcher);
+ await enable(f,s,true,{token,chat_id:chatId});
+ const del=(resource:string,ip?:string)=>requestIp.run(ip,()=>f.hub.audit({principal:'management:m1',action:'upstream.delete',resource,label:'Docs'}));
+ del('sent-first','198.51.100.1');
+ for(let i=0;i<4;i++)del('r1','198.51.100.1');
+ for(let i=0;i<3;i++)del('r2','198.51.100.1');
+ for(let i=0;i<2;i++)del('r1','198.51.100.2');
+ await until(()=>s.calls.length>=1,'first message');
+ (f.channel as any).flushSummary(Date.now()+11*60_000);
+ await until(()=>s.calls.some(c=>String(c.body.text).startsWith('wheremymcp: alerts held back')),'summary');
+ const summary=s.calls.map(c=>String(c.body.text)).find(text=>text.startsWith('wheremymcp: alerts held back'))!;
+ const lines=summary.split('\n').filter(line=>line.startsWith('- '));
+ assert.equal(lines.length,3,summary);
+ assert.ok(lines.some(line=>line.includes('(4 times')&&line.includes('IP: 198.51.100.1')),summary);
+ assert.ok(lines.some(line=>line.includes('(3 times')&&line.includes('IP: 198.51.100.1')),summary);
+ assert.ok(lines.some(line=>line.includes('(2 times')&&line.includes('IP: 198.51.100.2')),summary);
 });
