@@ -58,13 +58,12 @@ export function SettingsPage() {
                   submit="Save alerts"
                   fields={[
                     { name: "enabled", label: "Send alerts", type: "switch", value: alerts.enabled },
-                    { name: "token", label: "Bot token", type: "password", autoComplete: "off", hint: "Leave empty to keep the saved token." },
-                    { name: "chat_id", label: "Chat ID", type: "text", autoComplete: "off", hint: "Leave empty to keep the saved chat ID." },
+                    { name: "token", label: "Bot token", type: "password", autoComplete: "off", hint: "Leave both empty to keep the saved ones." },
+                    { name: "chat_id", label: "Chat ID", type: "text", autoComplete: "off", hint: "Leave both empty to keep the saved ones." },
                     ...ownerFields,
                   ]}
                   onSubmit={async ({ enabled, token, chat_id, password, totp }) => {
-                    if (token && !chat_id) throw new Error("Enter the chat ID too. Alerts need the bot token and the chat ID together.")
-                    if (chat_id && !token && !alerts.configured) throw new Error("Enter the bot token too. Alerts need the bot token and the chat ID together.")
+                    if (Boolean(token) !== Boolean(chat_id)) throw new Error("Enter both the bot token and the chat ID, or leave both empty to keep the saved ones.")
                     await v1("alerts", "PUT", { enabled, telegram: token || chat_id ? { token, chat_id } : undefined, password, totp })
                     toast.success(enabled ? "Alerts saved." : "Alerts turned off.")
                     await query.reload()

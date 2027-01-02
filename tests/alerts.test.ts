@@ -486,14 +486,19 @@ test('repeats from another address or another resource keep their own line', asy
  assert.ok(lines.some(line=>line.includes('(2 times')&&line.includes('IP: 198.51.100.2')),summary);
 });
 
-test('each title keeps at most 200 lines and counts the rest', async t=>{
+test('each title keeps its oldest and newest 100 lines and counts the rest', async t=>{
  const s=stub();const f=await fixture(t,s.fetcher);
  await enable(f,s,true,{token,chat_id:chatId});
- for(let i=0;i<260;i++)f.hub.audit({principal:'owner',action:'upstream.disable',resource:randomUUID()});
+ const ids:string[]=[];
+ for(let i=0;i<260;i++){const resource=randomUUID();ids.push(resource);f.hub.audit({principal:'owner',action:'upstream.disable',resource});}
  await until(()=>s.calls.length>=1,'first message');
  await new Promise(resolve=>setTimeout(resolve,20));
- const rows=(f.channel as any).rows as Map<string,unknown>;
+ const rows=(f.channel as any).rows as Map<string,{key:string}>;
  assert.equal(rows.size,200);
+ // The first event went out at once. A full title keeps its oldest 100 and newest 100 held events.
+ const held=[...rows.values()].map(row=>row.key.split('\u0000')[1]);
+ assert.deepEqual(held.slice(0,100),ids.slice(1,101));
+ assert.deepEqual(held.slice(100),ids.slice(160,260));
  (f.channel as any).flushSummary(Date.now()+11*60_000);
  await until(()=>s.calls.some(c=>String(c.body.text).startsWith('wheremymcp: alerts held back')),'summary');
  const summary=s.calls.map(c=>String(c.body.text)).find(text=>text.startsWith('wheremymcp: alerts held back'))!;

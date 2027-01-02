@@ -243,11 +243,13 @@ export class AlertChannel {
     const key = [title, resource, alert.ip, alert.client, alert.server, alert.tool, alert.item].map(part => clean(part ?? '', 200)).join('\u0000');
     const row = this.rows.get(key);
     if (row) { row.count++; row.line = line; row.at = now; return; }
-    // Past the cap a title's new events are counted, not listed, so one flood cannot grow the list without limit.
-    const listed = [...this.rows.values()].filter(entry => entry.title === title).length;
-    if (listed >= rowsPerTitle) {
-      this.overflow.set(title, (this.overflow.get(title) ?? 0) + 1);
-      return;
+    // A full title keeps its oldest and newest lines: the middle one is dropped and its count moved to the overflow,
+    // so the pending total stays right and one flood cannot grow the list without limit.
+    const sameTitle = [...this.rows.values()].filter(entry => entry.title === title).sort((a, b) => a.at - b.at);
+    if (sameTitle.length >= rowsPerTitle) {
+      const middle = sameTitle[Math.floor(sameTitle.length / 2)]!;
+      this.rows.delete(middle.key);
+      this.adjustOverflow(title, middle.count);
     }
     this.rows.set(key, { title, key, line, count: 1, at: now });
   }
@@ -318,16 +320,20 @@ export class AlertChannel {
     this.start();
   }
 
+  private adjustOverflow(title: string, delta: number): void {
+    const left = (this.overflow.get(title) ?? 0) + delta;
+    if (left > 0) this.overflow.set(title, left);
+    else this.overflow.delete(title);
+  }
+
   private consume(job: Job): void {
     for (const [row, count] of job.taken ?? []) {
+      // A row dropped from the middle after this summary took it had its count moved to the overflow already.
+      if (this.rows.get(row.key) !== row) { this.adjustOverflow(row.title, -count); continue; }
       row.count -= count;
       if (row.count <= 0) this.rows.delete(row.key);
     }
-    for (const [title, count] of job.overflow ?? []) {
-      const left = (this.overflow.get(title) ?? 0) - count;
-      if (left > 0) this.overflow.set(title, left);
-      else this.overflow.delete(title);
-    }
+    for (const [title, count] of job.overflow ?? []) this.adjustOverflow(title, -count);
   }
 
   private start(): void {
