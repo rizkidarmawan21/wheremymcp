@@ -989,3 +989,63 @@ test('Enable tools starts from the server policy, and a write that was not revie
     assert.equal(hub.db.prepare("SELECT count(*) FROM settings WHERE key LIKE 'reviewed_tool:%'").pluck().get(), 1);
   } finally { await app.stop(); }
 });
+
+test('bulk Enable on servers with different policies keeps each one unless the owner picks a policy', {timeout: 120_000}, async () => {
+  const app = await startDashboard([{name: 'append', description: 'Append a reviewed note', inputSchema: {type: 'object', properties: {text: {type: 'string'}}, required: ['text'], additionalProperties: false}}]);
+  const {page, hub, row, view, menu} = app;
+  const dialog = page.getByRole('dialog');
+  const button = (name: string) => dialog.getByRole('button', {name, exact: true});
+  const closed = () => dialog.waitFor({state: 'hidden'});
+  const writes = () => dialog.getByLabel('Write policy', {exact: true});
+  // Deletes only is stored as write_policy approve plus the writes_direct setting, so the effective policy is read from both.
+  const policies = () => Object.fromEntries((row('SELECT group_concat(id||\':\'||name||\':\'||write_policy) AS v FROM upstream') as {v: string}).v.split(',').map((entry) => { const [id, name, stored] = entry.split(':'); return [name, stored === 'allow' ? 'allow' : hub.setting('writes_direct:' + id) === 'true' ? 'deletes_only' : 'approve']; }));
+  try {
+    await app.claim();
+    await view('connections');
+    await page.getByRole('button', {name: 'Add account'}).first().click();
+    await dialog.getByLabel('Name', {exact: true}).fill('browser-account');
+    await dialog.getByLabel('Secret', {exact: true}).fill(credential);
+    await button('Add account').click();
+    await closed();
+    const connection = row('SELECT id FROM connection WHERE alias=?', 'browser-account');
+    await view('servers');
+    for (const name of ['Notes', 'Other']) {
+      await page.getByRole('button', {name: 'Add server'}).first().click();
+      await dialog.getByLabel('Name', {exact: true}).fill(name);
+      await dialog.getByLabel('MCP URL').fill(app.upstreamUrl);
+      await dialog.getByLabel('Account', {exact: true}).selectOption(connection.id);
+      await dialog.getByLabel('Private IP addresses to allow').fill('127.0.0.1');
+      await button('Add server').click();
+      await closed();
+      await page.getByText(`${name} added with`).waitFor();
+    }
+    // Other runs everything; Notes keeps the default.
+    await menu('Other', 'Edit');
+    await writes().selectOption('allow');
+    await button('Save changes').click();
+    await closed();
+    assert.equal(policies().Other, 'allow');
+
+    // Two servers on different policies: the dialog starts on keep, and submitting it changes neither.
+    await page.getByLabel('Select Notes', {exact: true}).click();
+    await page.getByLabel('Select Other', {exact: true}).click();
+    await page.getByRole('button', {name: 'Enable tools', exact: true}).first().click();
+    assert.equal(await writes().inputValue(), 'keep');
+    await dialog.getByLabel('I trust these servers', {exact: true}).click();
+    await button('Enable tools').click();
+    await closed();
+    assert.equal(policies().Notes, 'approve', 'keep leaves the server on its policy');
+    assert.equal(policies().Other, 'allow', 'keep never loosens or tightens a server');
+
+    // An explicit choice is sent to every selected server.
+    await page.getByLabel('Select Notes', {exact: true}).click();
+    await page.getByLabel('Select Other', {exact: true}).click();
+    await page.getByRole('button', {name: 'Enable tools', exact: true}).first().click();
+    await writes().selectOption('deletes_only');
+    await dialog.getByLabel('I trust these servers', {exact: true}).click();
+    await button('Enable tools').click();
+    await closed();
+    assert.equal(policies().Notes, 'deletes_only');
+    assert.equal(policies().Other, 'deletes_only');
+  } finally { await app.stop(); }
+});

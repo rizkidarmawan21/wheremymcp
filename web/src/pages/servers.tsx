@@ -330,8 +330,9 @@ function ServerForm({ fields, submit, server, onSubmit }: { fields: FieldSpec[];
 
 /** The enable dialog. It opens at once and reads the Default profile's access inside it, before the switch is shown. */
 function EnableTools({ servers, onSubmit }: { servers: Server[]; onSubmit: (values: any) => Promise<unknown> }) {
-  // The policy the dialog starts from. Submitting it unchanged sends no policy.
-  const initial: Server["write_policy"] = servers.every((server) => server.write_policy === servers[0]!.write_policy) ? servers[0]!.write_policy : "approve"
+  // The policy the dialog starts from. Submitting it unchanged sends no policy: with servers on different policies that is "keep".
+  const same = servers.every((server) => server.write_policy === servers[0]!.write_policy)
+  const initial = same ? servers[0]!.write_policy : "keep"
   const [read, setRead] = useState<AccessRead | undefined>()
   useEffect(() => {
     let live = true
@@ -354,10 +355,10 @@ function EnableTools({ servers, onSubmit }: { servers: Server[]; onSubmit: (valu
       submit="Enable tools"
       fields={[
         { name: "trust", label: servers.length === 1 ? "I trust this server" : "I trust these servers", type: "checkbox", required: true, hint: "Their own descriptions decide which tools read, write or delete." },
-        { ...writesField, value: initial },
+        { ...writesField, value: initial, options: same ? writesField.options : [{ value: "keep", label: "Keep each server's policy" }, ...writesField.options!] },
         ...(plan.show ? ([{ name: "grant", label: "Give the Default profile access", type: "switch", value: false, hint: plan.hint }] satisfies FieldSpec[]) : []),
       ]}
-      onSubmit={({ write_policy, ...values }) => onSubmit({ ...values, write_policy: write_policy === initial ? undefined : write_policy })}
+      onSubmit={({ write_policy, ...values }) => onSubmit({ ...values, write_policy: write_policy === initial || write_policy === "keep" ? undefined : write_policy })}
     />
   )
 }
