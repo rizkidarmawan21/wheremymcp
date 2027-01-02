@@ -45,9 +45,10 @@ IP: 203.0.113.7
 ## Limits and failures
 
 - Alerts are sent after the action is recorded. They never delay or block the action.
-- Each kind of event sends at most one message a minute and twenty an hour. Events over the limit are not dropped: they are listed in a summary, by kind and client, at most every ten minutes.
+- Each kind of event sends at most one message a minute and twenty an hour. Events over the limit are not dropped. They wait in a summary, sent at most every ten minutes and only once the earlier message is gone. The summary gives every kind its newest lines in turn, so a flood of one kind cannot hide another, and states how many alerts are still pending. Repeats of the same client, server, tool and item share one line with a count. Each message repeats the heading of every kind it lists.
 - Delete events have their own kinds, so a burst of deletes cannot use up the quota of policy or client events.
-- A message that fails is tried three times. After the third failure the gateway writes an `alert.failed` audit event and shows a warning on the Overview page. The next successful message clears the warning.
+- A message that fails is tried three times. After the third failure the gateway writes an `alert.failed` audit event and shows a warning on the Overview page. The warning stays until the owner dismisses it or a test message gets through; a later alert that is sent does not clear it. Telegram's `retry_after` on a refusal for too many messages is honoured, up to 60 seconds.
+- When alerts are turned off, or the chat is changed or removed, the old chat gets one notice, sent before the change is saved: the new settings do not wait for it. If Telegram refuses that notice, the gateway writes `alert.failed` with `notice_` and the refusal code, and the change still goes through.
 - The queue is in memory. A restart loses messages not yet sent.
 - The channel posts only to api.telegram.org over HTTPS. Redirects are refused and private addresses are blocked, as for every outbound request.
 

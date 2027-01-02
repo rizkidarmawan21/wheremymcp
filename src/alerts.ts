@@ -22,7 +22,7 @@ const minuteMs = 60_000, hourMs = 3_600_000;
 const perKindPerHour = 20;
 const maxMessage = 3800;          // Telegram allows 4096 characters; the rest is room for the header
 const maxSummaries = 3;           // messages sent per summary; the rest wait for the next one
-const deleteLinesPerTitle = 50;
+const deleteRowsPerTitle = 200;
 const maxRetryAfterSeconds = 60;
 
 const titles = {
@@ -149,22 +149,23 @@ export function readTarget(hub: Hub): Target | undefined {
 const enabled = (hub: Hub) => hub.setting('alerts:enabled') === 'true';
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
-interface Held { title: string; kind: Kind; line: string }
-// A queued message. A summary carries the held alerts it lists, so they leave the list only once it is sent.
-// A notice goes to a target that was just retired, with one try and no failure record.
-interface Job { text: string; held?: Held[]; overflow?: Array<[string, number]>; target?: Target; notice?: boolean }
+interface Row { title: string; key: string; line: string; count: number; at: number }
+// A queued message. A summary records the rows and event counts it reported, so they leave the list only once it is sent.
+interface Job { text: string; taken?: Array<[Row, number]>; overflow?: Array<[string, number]> }
 
 /**
  * Sends alerts after the action has been audited, never in its path. Each kind may send once a minute and twenty
- * times an hour. A held alert is listed, one line each and grouped by title, in a summary that is sent at most every
- * ten minutes and stays held until it is sent. Delete kinds keep 50 lines per title and count the rest; policy and
- * client kinds are always listed. The queue is in memory, so a restart loses what is not yet sent.
+ * times an hour. A held alert waits in a summary, sent at most every ten minutes and never while an earlier one is
+ * still queued. Repeats of the same client, server, tool and item share one line with a count. The summary gives each
+ * title its newest lines in turn, so a flood of one kind cannot push out another. Delete kinds keep 200 lines per
+ * title and count the rest; policy and client kinds are never only counted. The queue is in memory, so a restart
+ * loses what is not yet sent.
  */
 export class AlertChannel {
   private queue: Job[] = [];
   private draining = false;
   private sent = new Map<Kind, number[]>();
-  private held: Held[] = [];
+  private rows: Row[] = [];
   private overflow = new Map<string, number>();
   private lastSummary = 0;
   private timer: NodeJS.Timeout;
@@ -205,69 +206,99 @@ export class AlertChannel {
     return result.ok;
   }
 
-  /** One try to the target being replaced or switched off, so its chat learns that it no longer gets alerts. */
+  /** One try to the chat being retired, so it learns it no longer gets alerts. A refusal is audited; nothing else changes. */
   async retire(target: Target, reason: string): Promise<void> {
-    await this.post(target, `wheremymcp: ${reason}\nTime: ${new Date().toISOString()}`);
+    const result = await this.post(target, `wheremymcp: ${reason}\nTime: ${new Date().toISOString()}`);
+    if (!result.ok) this.hub.withAuditPrincipal('system', () => this.hub.audit({ action: 'alert.failed', outcome: 'failure', detail: `notice_${result.code}` }));
   }
 
   close(): void {
     clearInterval(this.timer);
     this.queue = [];
-    this.held = [];
+    this.rows = [];
     this.overflow.clear();
   }
 
+  private pending(): number {
+    return this.rows.reduce((sum, row) => sum + row.count, 0) + [...this.overflow.values()].reduce((sum, count) => sum + count, 0);
+  }
+
   private hold(alert: Alert, title: string, now: number): void {
-    const isDelete = alert.kind.startsWith('delete.');
-    if (isDelete && this.held.filter(entry => entry.title === title).length >= deleteLinesPerTitle) {
+    const line = fields(alert, now).join(', ');
+    const key = [title, alert.client, alert.server, alert.tool, alert.item].map(part => clean(part ?? '', 200)).join('\u0000');
+    const row = this.rows.find(entry => entry.key === key);
+    if (row) { row.count++; row.line = line; row.at = now; return; }
+    if (alert.kind.startsWith('delete.') && this.rows.filter(entry => entry.title === title).length >= deleteRowsPerTitle) {
       this.overflow.set(title, (this.overflow.get(title) ?? 0) + 1);
       return;
     }
-    this.held.push({ title, kind: alert.kind, line: fields(alert, now).join(', ') });
+    this.rows.push({ title, key, line, count: 1, at: now });
   }
 
   private flushSummary(now: number): void {
-    if (this.held.length === 0 && this.overflow.size === 0) return;
-    if (!enabled(this.hub)) { this.held = []; this.overflow.clear(); return; }
-    if (now - this.lastSummary < summaryGapMs || this.queue.length >= queueLimit) return;
+    if (this.rows.length === 0 && this.overflow.size === 0) return;
+    if (!enabled(this.hub)) { this.rows = []; this.overflow.clear(); return; }
+    // An earlier summary still queued would report the same rows, so wait for it.
+    if (now - this.lastSummary < summaryGapMs || this.queue.length >= queueLimit || this.queue.length > 0) return;
     this.lastSummary = now;
-    const header = `wheremymcp: alerts held back by the flood limit\nTime: ${new Date(now).toISOString()}`;
-    // Whole groups and lines fill each message up to the budget, under Telegram's 4096 characters. Later ones wait.
-    const messages: Array<{ lines: string[]; held: Held[]; overflow: Array<[string, number]> }> = [];
-    let current = { lines: [] as string[], held: [] as Held[], overflow: [] as Array<[string, number]> };
-    let size = header.length;
-    const push = (piece: string, extra: { held?: Held; overflow?: [string, number] }) => {
-      if (size + piece.length + 1 > maxMessage && current.lines.length) {
-        messages.push(current);
-        current = { lines: [], held: [], overflow: [] };
-        size = header.length;
+    const header = `wheremymcp: alerts held back by the flood limit. Pending in total: ${this.pending()}.\nTime: ${new Date(now).toISOString()}`;
+    const titles = [...new Set(this.rows.map(row => row.title))];
+    const newest = new Map(titles.map(title => [title, this.rows.filter(row => row.title === title).sort((a, b) => b.at - a.at)]));
+    // Round robin: each title's newest row in turn, so every kind appears before any kind repeats.
+    const order: Row[] = [];
+    for (let depth = 0; ; depth++) {
+      let any = false;
+      for (const title of titles) {
+        const list = newest.get(title)!;
+        if (depth < list.length) { order.push(list[depth]!); any = true; }
       }
-      current.lines.push(piece);
-      size += piece.length + 1;
-      if (extra.held) current.held.push(extra.held);
-      if (extra.overflow) current.overflow.push(extra.overflow);
-    };
-    const groups = new Map<string, Held[]>();
-    for (const entry of this.held) groups.set(entry.title, [...(groups.get(entry.title) ?? []), entry]);
-    const groupTitles = new Set([...groups.keys(), ...this.overflow.keys()]);
-    for (const title of groupTitles) {
-      const entries = groups.get(title) ?? [];
+      if (!any) break;
+    }
+    const heading = (title: string) => {
+      const listed = (newest.get(title) ?? []).reduce((sum, row) => sum + row.count, 0);
       const more = this.overflow.get(title) ?? 0;
-      push(`${clean(title, 120)}: ${entries.length + more}`, {});
-      for (const entry of entries) push(`- ${entry.line}`, { held: entry });
-      if (more) push(`- and ${more} more not listed`, { overflow: [title, more] });
+      return `${clean(title, 120)}: ${listed + more} pending${more ? `, ${more} not listed` : ''}`;
+    };
+    type Message = { lines: string[]; taken: Array<[Row, number]>; overflow: Array<[string, number]>; size: number; headed: Set<string> };
+    const fresh = (): Message => ({ lines: [], taken: [], overflow: [], size: header.length, headed: new Set() });
+    const messages: Message[] = [];
+    const reported = new Set<string>();
+    let current = fresh();
+    for (const row of order) {
+      const text = `- ${row.line}${row.count > 1 ? ` (${row.count} times, newest shown)` : ''}`;
+      const needsHeading = !current.headed.has(row.title);
+      const need = text.length + 1 + (needsHeading ? heading(row.title).length + 1 : 0);
+      if (current.size + need > maxMessage && current.lines.length) {
+        // The last message is the one left; when the limit is reached, the rest waits for the next summary.
+        if (messages.length + 1 >= maxSummaries) break;
+        messages.push(current);
+        current = fresh();
+      }
+      if (!current.headed.has(row.title)) {
+        // Every message that carries a title repeats its heading, so a reader of one message sees what it is about.
+        const line = heading(row.title);
+        current.headed.add(row.title);
+        current.lines.push(line);
+        current.size += line.length + 1;
+        const more = this.overflow.get(row.title) ?? 0;
+        if (more && !reported.has(row.title)) { reported.add(row.title); current.overflow.push([row.title, more]); }
+      }
+      current.lines.push(text);
+      current.size += text.length + 1;
+      current.taken.push([row, row.count]);
     }
     if (current.lines.length) messages.push(current);
-    for (const message of messages.slice(0, maxSummaries)) {
-      this.queue.push({ text: [header, ...message.lines].join('\n'), held: message.held, overflow: message.overflow });
-    }
+    for (const message of messages) this.queue.push({ text: [header, ...message.lines].join('\n'), taken: message.taken, overflow: message.overflow });
     this.start();
   }
 
   private consume(job: Job): void {
-    for (const entry of job.held ?? []) {
-      const at = this.held.indexOf(entry);
-      if (at >= 0) this.held.splice(at, 1);
+    for (const [row, count] of job.taken ?? []) {
+      row.count -= count;
+      if (row.count <= 0) {
+        const at = this.rows.indexOf(row);
+        if (at >= 0) this.rows.splice(at, 1);
+      }
     }
     for (const [title, count] of job.overflow ?? []) {
       const left = (this.overflow.get(title) ?? 0) - count;
@@ -292,10 +323,8 @@ export class AlertChannel {
   }
 
   private async deliver(job: Job): Promise<void> {
-    const target = job.target ?? readTarget(this.hub);
-    if (!target) return;
-    if (!job.target && !enabled(this.hub)) return;
-    if (job.notice) { await this.post(target, job.text); return; }
+    const target = readTarget(this.hub);
+    if (!target || !enabled(this.hub)) return;
     let code = 'not_sent';
     for (let attempt = 1; attempt <= maxTries; attempt++) {
       const result = await this.post(target, job.text);

@@ -257,7 +257,8 @@ const caller=(token:string,ip:string)=>({headers:{authorization:'Bearer '+token}
 test('held alerts are listed one line each, split under 4096 characters, and leave the list only once sent', async t=>{
  const s=stub();const f=await fixture(t,s.fetcher);
  await enable(f,s,true,{token,chat_id:chatId});
- for(let i=0;i<120;i++)f.hub.audit({principal:'owner',action:'emergency_stop.update',detail:'enabled'});
+ // Distinct items, so each held alert is its own line (identical ones would share a counted line).
+ for(let i=0;i<120;i++)f.hub.audit({principal:'management:m1',action:'upstream.delete',resource:'x',label:`Server ${i}`});
  await until(()=>s.calls.length>=1,'first message');
  await new Promise(resolve=>setTimeout(resolve,20));
  assert.equal(s.calls.length,1,'one sent, the rest held');
@@ -280,7 +281,7 @@ test('a summary that fails keeps its lines for the next one', async t=>{
  const s=stub();const f=await fixture(t,s.fetcher);
  await enable(f,s,true,{token,chat_id:chatId});
  s.set(500);
- for(let i=0;i<3;i++)f.hub.audit({principal:'owner',action:'emergency_stop.update',detail:'enabled'});
+ for(let i=0;i<3;i++)f.hub.audit({principal:'management:m1',action:'upstream.delete',resource:'x',label:`Server ${i}`});
  await until(()=>f.hub.db.prepare("SELECT count(*) FROM audit_event WHERE action='alert.failed'").pluck().get()===1,'first failure');
  (f.channel as any).flushSummary(Date.now()+11*60_000);
  await until(()=>f.hub.db.prepare("SELECT count(*) FROM audit_event WHERE action='alert.failed'").pluck().get()===2,'summary failure');
@@ -289,6 +290,60 @@ test('a summary that fails keeps its lines for the next one', async t=>{
  await until(()=>s.calls.some(c=>String(c.body.text).startsWith('wheremymcp: alerts held back')),'summary delivered');
  const summary=s.calls.find(c=>String(c.body.text).startsWith('wheremymcp: alerts held back'))!.body.text as string;
  assert.equal(summary.split('\n').filter(line=>line.startsWith('- ')).length,2);
+});
+
+test('a flood does not delay a held client event past the next summary', async t=>{
+ const s=stub();const f=await fixture(t,s.fetcher);
+ await enable(f,s,true,{token,chat_id:chatId});
+ for(let i=0;i<1000;i++)f.hub.audit({principal:'management:m1',action:'upstream.delete',resource:'x',label:`Server ${i}`});
+ f.hub.audit({principal:'owner',action:'client.create',resource:'c1'});
+ f.hub.audit({principal:'owner',action:'client.create',resource:'c2'});
+ await until(()=>s.calls.length>=2,'first messages');
+ (f.channel as any).flushSummary(Date.now()+11*60_000);
+ await until(()=>s.calls.some(c=>String(c.body.text).includes('Client created: 1 pending')),'client event in summary');
+ const summary=s.calls.map(c=>String(c.body.text)).find(text=>text.includes('Client created: 1 pending'))!;
+ assert.ok(summary.startsWith('wheremymcp: alerts held back by the flood limit. Pending in total: 1000.'),summary.slice(0,200));
+});
+
+test('repeats of one event share a line with a count', async t=>{
+ const s=stub();const f=await fixture(t,s.fetcher);
+ await enable(f,s,true,{token,chat_id:chatId});
+ for(let i=0;i<30;i++)f.hub.audit({principal:'management:m1',action:'upstream.delete',resource:'x',label:'Docs'});
+ await until(()=>s.calls.length>=1,'first message');
+ (f.channel as any).flushSummary(Date.now()+11*60_000);
+ await until(()=>s.calls.length>=2,'summary');
+ const summary=String(s.calls[1]!.body.text);
+ assert.equal(summary.split('\n').filter(line=>line.startsWith('- ')).length,1);
+ assert.ok(summary.includes('Management deleted an item: 29 pending'),summary);
+ assert.ok(summary.includes('Item: Docs') && summary.includes('(29 times, newest shown)'),summary);
+});
+
+test('every message that carries a title repeats its heading', async t=>{
+ const s=stub();const f=await fixture(t,s.fetcher);
+ await enable(f,s,true,{token,chat_id:chatId});
+ for(let i=0;i<60;i++)f.hub.audit({principal:'management:m1',action:'upstream.delete',resource:'x',label:`Server ${i} ${'y'.repeat(60)}`});
+ await until(()=>s.calls.length>=1,'first message');
+ (f.channel as any).flushSummary(Date.now()+11*60_000);
+ await until(()=>s.calls.length>=3,'summary messages');
+ await new Promise(resolve=>setTimeout(resolve,20));
+ const summaries=s.calls.slice(1).map(c=>String(c.body.text));
+ assert.ok(summaries.length>=2,'the summary spans more than one message');
+ for(const text of summaries){
+  assert.ok(text.length<=4096,`message of ${text.length} characters`);
+  assert.ok(text.includes('Management deleted an item: 59 pending'),text.slice(0,200));
+ }
+});
+
+test('a refused retire notice is audited once and does not hold up the change', async t=>{
+ const s=stub(200);const f=await fixture(t,s.fetcher);
+ await enable(f,s,true,{token,chat_id:chatId});
+ s.set(500);
+ s.calls.length=0;
+ const off=await f.owner('PUT','/api/v1/alerts',{enabled:false,password});
+ assert.equal(off.statusCode,200,off.body);
+ assert.equal(s.calls.length,1,'one try, no retries');
+ assert.equal(f.hub.db.prepare("SELECT detail FROM audit_event WHERE action='alert.failed'").pluck().get(),JSON.stringify({code:'notice_http_500'}));
+ assert.equal(f.hub.setting('alerts:enabled'),'false');
 });
 
 test('turning alerts off or changing the chat tells the old chat first; an unchanged save tells no one', async t=>{
