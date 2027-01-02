@@ -8,6 +8,7 @@ import { TOTP, Secret } from 'otpauth';
 import type { HubConfig } from './config.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { LEGACY_GATEWAY_NAME, gatewayToolName } from './names.js';
+import { admitAddress } from './addresses.js';
 
 export type OwnerGuard = preHandlerHookHandler;
 export interface AuditInput { principal?: string; action: string; resource?: string; outcome?: string; detail?: string; latency_ms?: number; }
@@ -249,6 +250,7 @@ export class Hub {
     if (!bearer?.startsWith('Bearer ') || bearer.length > 512) throw httpError(401, 'Client bearer token required');
     const row = this.db.prepare('SELECT id,name,kind,profile_id,status,expires_at,last_used,management_scopes FROM client WHERE token_hash=?').get(hashToken(bearer.slice(7))) as ClientRow | undefined;
     if (!row || row.status !== 'active' || (row.expires_at !== null && row.expires_at <= Date.now())) throw httpError(401, 'Client credential is invalid or expired');
+    if (!admitAddress(this, row.id, request.ip)) throw httpError(401, 'Client credential is invalid or expired');
     this.db.prepare('UPDATE client SET last_used=? WHERE id=?').run(Date.now(),row.id);
     return row;
   }

@@ -4,6 +4,7 @@ import {Server,createMcpHandler,type Tool,type CallToolResult} from '@modelconte
 import {z} from 'zod';
 import {Hub,hashToken,httpError,type OwnerGuard} from './core.js';
 import {managedChanges} from './grant-mark.js';
+import {admitAddress} from './addresses.js';
 import {clientKinds} from './clients.js';
 import {managementBucketFull,tokenOrigin} from './gateway/chat-confirm.js';
 
@@ -27,6 +28,7 @@ function requireManager(hub:Hub,request:FastifyRequest,source:CredentialSource='
  if(!header?.startsWith(source==='legacy'?'Bearer wmm_':'Bearer umcp_')||header.length>512)throw httpError(401,'Management bearer token required');
  const row=hub.db.prepare(source==='legacy'?'SELECT * FROM management_client WHERE token_hash=?':'SELECT id,name,management_scopes AS scopes,token_hash,status,expires_at FROM client WHERE token_hash=?').get(hashToken(header.slice(7))) as Manager|undefined;
  if(!row||row.status!=='active'||(row.expires_at!==null&&row.expires_at<=Date.now()))throw httpError(401,'Management token is invalid or expired');
+ if(!admitAddress(hub,row.id,request.ip))throw httpError(401,'Management token is invalid or expired');
  hub.db.prepare(source==='legacy'?'UPDATE management_client SET last_used=? WHERE id=?':'UPDATE client SET last_used=? WHERE id=?').run(Date.now(),row.id);return {...row,source};
 }
 function authorize(hub:Hub,context:Dispatch,scope:Scope=context.scope):void{
@@ -54,6 +56,8 @@ export function isManagementDispatch(hub:Hub,request:FastifyRequest):boolean{
  authorize(hub,context);dispatchRequests.set(request,context);return true;
 }
 export function isDelegated(request:FastifyRequest):boolean{return dispatchRequests.has(request);}
+/** The client whose token made a delegated call, so creation and rotation can inherit its address list. */
+export function delegatingClientId(request:FastifyRequest):string|undefined{return dispatchRequests.get(request)?.id;}
 export function withManagementAudit<T>(hub:Hub,request:FastifyRequest,work:()=>T):T{
  const context=dispatchRequests.get(request);return context?hub.withAuditPrincipal('management:'+context.id,work):work();
 }

@@ -2,7 +2,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { Hub, hashToken, httpError, SCHEMA_VERSION, type OwnerGuard } from './core.js';
-import {managementScopes,verifyOwnerStepUp,isDelegated,assertDelegation,assertManagementApproved,clearManagementApprovals,clearManagementRequests} from './management.js';
+import {managementScopes,verifyOwnerStepUp,isDelegated,assertDelegation,assertManagementApproved,clearManagementApprovals,clearManagementRequests,delegatingClientId} from './management.js';
+import {readAllowedAddresses,readSeenAddresses,validateAllowedAddresses,writeAllowedAddresses} from './addresses.js';
 import {grantRequired,grantReason,grantRequiredSql,setGrantRequired,clearManagedChanges} from './grant-mark.js';
 import {clientKinds,clientConfig} from './clients.js';
 import {pendingApprovals} from './gateway/pending.js';
@@ -13,6 +14,8 @@ const profileInput=z.object({name:z.string().trim().min(1).max(100),slug:z.strin
 const params=(request:any)=>idSchema.parse(request.params.id);
 const clientColumns='id,name,kind,profile_id,status,expires_at,created_at,last_used,management_scopes';
 const publicClient=(row:any)=>({...row,management_scopes:JSON.parse(row.management_scopes)});
+// Older management tokens keep their address list too, so both tables count.
+const clientExists=(hub:Hub,id:string)=>!!hub.db.prepare('SELECT id FROM client WHERE id=? UNION ALL SELECT id FROM management_client WHERE id=?').get(id,id);
 export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard):Promise<void>{
   const route={preHandler:guard};
   const parseDetail=(event:any)=>{try{const detail=JSON.parse(event.detail);if(detail&&typeof detail==='object'&&!Array.isArray(detail)){Object.assign(event,detail);event.detail=detail.code||'';delete event.code;}}catch{/* Older metadata-only events use a plain controlled code. */}return event;};
@@ -87,6 +90,8 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
     if(body.management_scopes.length)await verifyOwnerStepUp(hub,request,body);
     if(!hub.db.prepare('SELECT id FROM profile WHERE id=?').get(body.profile_id))throw httpError(400,'Profile not found');
     const id=randomUUID(),token=`umcp_${randomBytes(32).toString('base64url')}`;hub.db.prepare('INSERT INTO client(id,name,kind,profile_id,token_hash,status,expires_at,created_at,management_scopes) VALUES(?,?,?,?,?,?,?,?,?)').run(id,body.name,body.kind,body.profile_id,hashToken(token),'active',body.ttl_days?Date.now()+body.ttl_days*86400_000:null,Date.now(),JSON.stringify(body.management_scopes));markClientToken(hub,id,hashToken(token),!isDelegated(request));
+    // A delegated client gets its manager's address list, so a manager cannot mint a token that the manager itself could not use.
+    const manager=delegatingClientId(request);if(manager)writeAllowedAddresses(hub,id,readAllowedAddresses(hub,manager));
     hub.audit({principal:'owner',action:'client.create',resource:id});return reply.code(201).send({client:publicClient(hub.db.prepare(`SELECT ${clientColumns} FROM client WHERE id=?`).get(id)),token});
   });
   app.post('/api/v1/clients/:id/revoke',route,async(request)=>{assertManagementApproved(request);const id=params(request);if(!hub.db.prepare("UPDATE client SET status='revoked' WHERE id=?").run(id).changes)throw httpError(404,'Client not found');clearManagementRequests(hub,id);hub.db.prepare('DELETE FROM approval WHERE client_id=?').run(id);hub.audit({principal:'owner',action:'client.revoke',resource:id});return {ok:true};});
@@ -98,7 +103,25 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
     if(isDelegated(request)&&client.status!=='active')throw httpError(409,'Revoked client cannot be rotated by a delegated manager');
     // Delegated rotation must never reveal a token that carries management authority.
     if(JSON.parse(client.management_scopes).length)await verifyOwnerStepUp(hub,request,z.object({password:z.string().max(1024).optional(),totp:z.string().max(10).optional()}).strict().parse(request.body??{}));
+    // A delegated rotation keeps the target's own address list; a target without one takes the manager's.
+    const manager=delegatingClientId(request);if(manager&&!readAllowedAddresses(hub,id).length)writeAllowedAddresses(hub,id,readAllowedAddresses(hub,manager));
     const token=`umcp_${randomBytes(32).toString('base64url')}`;hub.db.prepare("UPDATE client SET token_hash=?,status='active' WHERE id=?").run(hashToken(token),id);markClientToken(hub,id,hashToken(token),!isDelegated(request));hub.db.prepare('DELETE FROM approval WHERE client_id=?').run(id);clearManagementRequests(hub,id);hub.audit({principal:'owner',action:'client.rotate',resource:id});return {token};
+  });
+  // Address allowlist and history of one agent client. Owner only: a management client cannot read or change it.
+  app.get('/api/v1/clients/:id/addresses',route,async(request)=>{
+    const id=params(request);
+    if(isDelegated(request))throw httpError(403,'Only the owner can see the addresses of a client');
+    if(!clientExists(hub,id))throw httpError(404,'Client not found');
+    return {allowed_ips:readAllowedAddresses(hub,id),seen:readSeenAddresses(hub,id)};
+  });
+  app.put('/api/v1/clients/:id/addresses',{...route,config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async(request)=>{
+    const id=params(request);
+    if(isDelegated(request))throw httpError(403,'Only the owner can change the addresses of a client');
+    const body=z.object({allowed_ips:z.array(z.string().trim().min(1).max(64)).max(32),password:z.string().max(1024).optional(),totp:z.string().max(10).optional()}).strict().parse(request.body);
+    await verifyOwnerStepUp(hub,request,body);
+    if(!clientExists(hub,id))throw httpError(404,'Client not found');
+    const list=validateAllowedAddresses(body.allowed_ips,hub.config.trustedProxies);
+    writeAllowedAddresses(hub,id,list);hub.audit({principal:'owner',action:'client.addresses_update',resource:id,detail:`count=${list.length}`});return {allowed_ips:list};
   });
   // Lets a token issued before the chat mark existed get the mark. Only the owner, only for an active client that is
   // not a management client, not for a token a management client issued, and only for the token version the owner saw.
