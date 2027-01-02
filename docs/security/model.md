@@ -27,6 +27,7 @@ Public mode requires an exact HTTPS origin, explicitly trusted proxy IPs and own
 - Left unasked by D-019 option B: management can still add a look-alike server (a new name and URL) and grant its tools. The owner sees it only in the server list and the audit log. Approval of a server creation is not covered by this release.
 - Only the owner can grant management access or rotate a management-enabled client token. Management Write can issue ordinary agent tokens, change access and re-enable a paused server's current tools (`server_auto_approve`). It cannot set a server's write policy to `allow`. Treat it as configuration administration.
 - Provider consent and owner security stay in the dashboard.
+- Optional Telegram alerts (off by default) tell the owner about client, policy and delete events. The bot token and chat ID are sealed, never returned and never exported; management cannot read or change them. Alerts are the only outbound traffic besides server calls; see `docs/alerts.md`.
 
 ## Approval rules
 

@@ -91,7 +91,7 @@ export function DialogProvider({ children }: { children: ReactNode }) {
             {...(dialog.description ? {} : { "aria-describedby": undefined })}
           >
             <DialogHeader>
-              <DialogTitle>{dialog.title}</DialogTitle>
+              <DialogTitle className="pr-10 wrap-anywhere">{dialog.title}</DialogTitle>
               {dialog.description && <DialogDescription>{dialog.description}</DialogDescription>}
             </DialogHeader>
             <div className="-mx-4 min-h-0 overflow-y-auto px-4 pb-1">{dialog.body}</div>

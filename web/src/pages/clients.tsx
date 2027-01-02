@@ -154,22 +154,6 @@ function Addresses({ client, reload }: { client: Pick<Client, "id" | "name">; re
   const { allowed_ips, seen } = query.data
   return (
     <div className="space-y-5">
-      <div className="space-y-2">
-        <h3 className="text-sm font-medium">Recent addresses</h3>
-        {seen.length ? (
-          <ul className="divide-y rounded-lg border">
-            {seen.map((entry) => (
-              <li key={entry.ip} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-3 py-2 text-sm">
-                <span className="font-mono wrap-anywhere">{entry.ip}</span>
-                <span className="text-muted-foreground">First {formatDate(entry.first_seen)}, last {formatAgo(entry.last_seen)}</span>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-sm text-muted-foreground">No address has used this token yet.</p>
-        )}
-        <p className="text-xs text-muted-foreground">Nothing is selected for you. Type an address into the list below to allow it.</p>
-      </div>
       <Form
         submit="Save addresses"
         fields={[
@@ -183,6 +167,22 @@ function Addresses({ client, reload }: { client: Pick<Client, "id" | "name">; re
           await reload()
         }}
       />
+      <div className="space-y-2">
+        <h3 className="text-sm font-medium">Recent addresses</h3>
+        {seen.length ? (
+          <ul className="max-h-60 divide-y overflow-y-auto rounded-lg border">
+            {seen.map((entry) => (
+              <li key={entry.ip} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-3 py-2 text-sm">
+                <span className="font-mono wrap-anywhere">{entry.ip}</span>
+                <span className="text-muted-foreground">First {formatDate(entry.first_seen)}, last {formatAgo(entry.last_seen)}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-muted-foreground">No address has used this token yet.</p>
+        )}
+        <p className="text-xs text-muted-foreground">Nothing is selected for you. Type an address into the list above to allow it.</p>
+      </div>
       <p className="text-sm text-muted-foreground">
         This check uses the address the gateway sees. A device inside your private network that can reach the gateway port directly can send a forwarded address and pass it. Allow only addresses outside that network, and keep the port reachable only through the reverse proxy.
       </p>

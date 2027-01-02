@@ -1,14 +1,15 @@
 import { toast } from "sonner"
 
-import { Form } from "@/components/form"
-import { Code, Details, Load, PageHeader, ReloadButton } from "@/components/page"
+import { Form, useOwnerFields } from "@/components/form"
+import { ActionButton, Code, Details, Load, PageHeader, ReloadButton } from "@/components/page"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { useQuery, v1 } from "@/lib/api"
 
 export function SettingsPage() {
+  const ownerFields = useOwnerFields()
   const query = useQuery(async () => {
-    const [settings, diagnostics] = await Promise.all([v1("settings"), v1("system/diagnostics")])
-    return { settings, diagnostics }
+    const [settings, diagnostics, alerts] = await Promise.all([v1("settings"), v1("system/diagnostics"), v1("alerts")])
+    return { settings, diagnostics, alerts }
   })
   return (
     <>
@@ -16,7 +17,7 @@ export function SettingsPage() {
         <ReloadButton query={query} />
       </PageHeader>
       <Load query={query}>
-        {({ settings, diagnostics }) => (
+        {({ settings, diagnostics, alerts }) => (
           <div className="grid items-start gap-6 lg:grid-cols-2">
             <Card>
               <CardHeader>
@@ -33,6 +34,38 @@ export function SettingsPage() {
                     toast.success("Settings saved.")
                   }}
                 />
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
+                <CardTitle>
+                  <h2>Alerts</h2>
+                </CardTitle>
+                <CardDescription>Send a message to your own Telegram bot when something sensitive happens. Off by default.</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <p className="text-sm text-muted-foreground">
+                  {alerts.configured
+                    ? "A bot token and chat ID are saved. They are stored encrypted and never shown again. Enter new ones to replace them."
+                    : "No bot is set up yet. Create one with @BotFather, send it a message, then enter its token and your chat ID."}
+                </p>
+                <Form
+                  submit="Save alerts"
+                  fields={[
+                    { name: "enabled", label: "Send alerts", type: "switch", value: alerts.enabled },
+                    { name: "token", label: "Bot token", type: "password", autoComplete: "off", hint: "Leave empty to keep the saved token." },
+                    { name: "chat_id", label: "Chat ID", type: "text", autoComplete: "off", hint: "Leave empty to keep the saved chat ID." },
+                    ...ownerFields,
+                  ]}
+                  onSubmit={async ({ enabled, token, chat_id, password, totp }) => {
+                    await v1("alerts", "PUT", { enabled, telegram: token || chat_id ? { token, chat_id } : undefined, password, totp })
+                    toast.success(enabled ? "Alerts saved." : "Alerts turned off.")
+                    await query.reload()
+                  }}
+                />
+                <ActionButton variant="outline" disabled={!alerts.configured} action={() => v1("alerts/test", "POST")} success="Test message sent.">
+                  Send test
+                </ActionButton>
               </CardContent>
             </Card>
             <Card>

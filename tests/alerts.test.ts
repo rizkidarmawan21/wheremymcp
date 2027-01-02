@@ -107,7 +107,8 @@ test('no secret, chat id or argument reaches the payload or the stored settings'
  await enable(f,s,true,{token,chat_id:chatId});
  f.hub.audit({principal:'owner',action:'emergency_stop.update',detail:'enabled'});
  await until(()=>s.calls.length===1,'one message');
- const sent=JSON.stringify(s.calls[0]!.body);
+ // The chat ID is in the request body, which Telegram needs; the message text must not carry it.
+ const sent=s.calls[0]!.body.text as string;
  assert.ok(!sent.includes(token.split(':')[1]!),'token in payload');
  assert.ok(!sent.includes(chatId),'chat id in payload');
  assert.equal(s.calls[0]!.url,`https://api.telegram.org/bot${token}/sendMessage`);
@@ -123,14 +124,18 @@ test('no secret, chat id or argument reaches the payload or the stored settings'
 test('names chosen by a thief are cleaned: no line break, bidi or control character', async t=>{
  const s=stub();const f=await fixture(t,s.fetcher);
  await enable(f,s,true,{token,chat_id:chatId});
+ // The API refuses such a name, so the row is written directly, as an older or edited database could hold it.
  const evil='Bob\nServer: forged\u202E\u0007 '+'x'.repeat(300);
- const created=await f.owner('POST','/api/v1/clients',{name:evil,kind:'codex',profile_id:f.defaultProfile,password});
+ const created=await f.owner('POST','/api/v1/clients',{name:'Laptop',kind:'codex',profile_id:f.defaultProfile,password});
  assert.equal(created.statusCode,201,created.body);
- await until(()=>s.calls.length===1,'client message');
- const lines=s.calls[0]!.body.text.split('\n');
- assert.equal(lines.length,4,s.calls[0]!.body.text);
- assert.ok(lines[1]!.startsWith('Client: Bob Server: forged '));
- assert.ok(!/[\u202E\u0007]/.test(s.calls[0]!.body.text));
+ f.hub.db.prepare('UPDATE client SET name=? WHERE id=?').run(evil,created.json().client.id);
+ await f.owner('POST',`/api/v1/clients/${created.json().client.id}/rotate`,{password});
+ await until(()=>s.calls.length>=2,'create and rotate messages');
+ const text=s.calls[1]!.body.text as string;
+ const lines=text.split('\n');
+ assert.equal(lines.length,4,text);
+ assert.ok(lines[1]!.startsWith('Client: Bob Server: forged '),text);
+ assert.ok(!/[\u202E\u0007]/.test(text));
  assert.ok(lines[1]!.length<=90);
  assert.equal(clean('a\u2066b\tc\r\nd',50),'a b c d');
 });
@@ -211,4 +216,30 @@ test('the channel only ever posts to the fixed Telegram host', async t=>{
  await until(()=>s.calls.length===1,'one message');
  for(const call of s.calls)assert.ok(call.url.startsWith('https://api.telegram.org/bot'),call.url);
  assert.equal(alertsFor(f.hub),f.channel);
+});
+
+test('a delete that runs directly or is approved is alerted; a read or write approval is not', async t=>{
+ const s=stub();const f=await fixture(t,s.fetcher);
+ await enable(f,s,true,{token,chat_id:chatId});
+ f.hub.db.prepare("INSERT INTO upstream(id,name,url,status,created_at) VALUES('u1','Dokploy','https://example.invalid/mcp','active',0)").run();
+ f.hub.db.prepare("INSERT INTO tool(id,upstream_id,name,gateway_name,input_schema,fingerprint,risk,enabled) VALUES('t1','u1','app-delete','dokploy__app-delete','{}','f','delete',1)").run();
+ f.hub.db.prepare("INSERT INTO tool(id,upstream_id,name,gateway_name,input_schema,fingerprint,risk,enabled) VALUES('t2','u1','app-read','dokploy__app-read','{}','f','read',1)").run();
+ const created=await f.owner('POST','/api/v1/clients',{name:'Laptop',kind:'codex',profile_id:f.defaultProfile,password});
+ const clientId=created.json().client.id as string;
+ await until(()=>s.calls.length>=1,'client created');
+ s.calls.length=0;
+ f.hub.audit({principal:clientId,action:'tool.run_direct',resource:'t1',outcome:'success',detail:'write_policy_allow'});
+ f.hub.audit({principal:clientId,action:'approval.use',resource:'t1',outcome:'success',detail:'approved_in_dashboard'});
+ f.hub.audit({principal:clientId,action:'approval.use',resource:'t2',outcome:'success',detail:'approved_in_dashboard'});
+ f.hub.audit({principal:clientId,action:'tool.run_direct',resource:'t2',outcome:'success',detail:'write_policy_allow'});
+ await until(()=>s.calls.length>=1,'run_direct message');
+ await new Promise(resolve=>setTimeout(resolve,30));
+ // The second approval.use and run_direct of the same kind fall in the one-minute window, so only the first of each kind is sent.
+ assert.equal(s.calls.length,1,s.calls.map(c=>c.body.text).join('\n---\n'));
+ const text=s.calls[0]!.body.text as string;
+ assert.ok(text.startsWith('wheremymcp: Delete ran'),text);
+ assert.ok(text.includes(`Client: Laptop`),text);
+ assert.ok(text.includes('Server: Dokploy'),text);
+ assert.ok(text.includes('Tool: app-delete'),text);
+ assert.ok(!text.includes('app-read'),text);
 });
