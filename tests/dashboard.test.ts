@@ -1049,3 +1049,53 @@ test('bulk Enable on servers with different policies keeps each one unless the o
     assert.equal(policies().Other, 'deletes_only');
   } finally { await app.stop(); }
 });
+
+test('the deletes only hint says writes ask until reviewed, and an account change saved with it does not claim to mark anything', {timeout: 120_000}, async () => {
+  const app = await startDashboard([{name: 'append', description: 'Append a reviewed note', inputSchema: {type: 'object', properties: {text: {type: 'string'}}, required: ['text'], additionalProperties: false}}]);
+  const {page, hub, row, view, menu} = app;
+  const dialog = page.getByRole('dialog');
+  const button = (name: string) => dialog.getByRole('button', {name, exact: true});
+  const closed = () => dialog.waitFor({state: 'hidden'});
+  const writes = () => dialog.getByLabel('Write policy', {exact: true});
+  const hintText = 'Under deletes only, a write asks until you review it under Edit.';
+  try {
+    await app.claim();
+    await view('connections');
+    for (const alias of ['first-account', 'second-account']) {
+      await page.getByRole('button', {name: 'Add account'}).first().click();
+      await dialog.getByLabel('Name', {exact: true}).fill(alias);
+      await dialog.getByLabel('Secret', {exact: true}).fill(credential);
+      await button('Add account').click();
+      await closed();
+    }
+    const first = row('SELECT id FROM connection WHERE alias=?', 'first-account');
+    const second = row('SELECT id FROM connection WHERE alias=?', 'second-account');
+    await view('servers');
+    await page.getByRole('button', {name: 'Add server'}).first().click();
+    await dialog.getByLabel('Name', {exact: true}).fill('Notes');
+    await dialog.getByLabel('MCP URL').fill(app.upstreamUrl);
+    await dialog.getByLabel('Account', {exact: true}).selectOption(first.id);
+    await dialog.getByLabel('Private IP addresses to allow').fill('127.0.0.1');
+    // The Add dialog shows the hint only for deletes only.
+    await writes().selectOption('deletes_only');
+    await dialog.getByText(hintText).waitFor();
+    await button('Add server').click();
+    await closed();
+    await page.getByText('Notes added with').waitFor();
+    const id = row('SELECT id FROM upstream WHERE name=?', 'Notes').id;
+    assert.equal(hub.setting('writes_direct:' + id), 'true');
+
+    // Moving the server to another account is saved with deletes only: nothing is marked, so no warning is shown.
+    await menu('Notes', 'Edit');
+    await dialog.getByLabel('Account', {exact: true}).selectOption(second.id);
+    await dialog.getByText('Saving pauses this server').waitFor();
+    // The moved save resets the switch to approve until the owner picks deletes only again.
+    await writes().selectOption('deletes_only');
+    await dialog.getByText('Asks', {exact: true}).waitFor();
+    assert.equal(await dialog.getByText('Saving marks all of these write tools as reviewed.', {exact: false}).count(), 0, 'no warning while the save moves the server');
+    await button('Save changes').click();
+    await closed();
+    assert.equal(hub.setting('writes_direct:' + id), 'true', 'deletes only kept');
+    assert.equal(hub.db.prepare("SELECT count(*) FROM settings WHERE key LIKE 'reviewed_tool:%'").pluck().get(), 0, 'nothing marked by the moving save');
+  } finally { await app.stop(); }
+});

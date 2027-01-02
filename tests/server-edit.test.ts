@@ -8,24 +8,24 @@ const remoteValues = {url: remote.url, connection_id: 'acc1', allowed_private_ip
 const tool = (id: string, risk: 'read' | 'write' | 'delete' | 'unreviewed', connection_id: string | null = null) => ({id, risk, connection_id, upstream_id: 's1'}) as any;
 
 test('an unchanged remote edit neither pauses nor resets write approval', () => {
-  assert.deepEqual(editEffect(remote, remoteValues), {pauses: false, resetsWrites: false, clearsChat: false});
+  assert.deepEqual(editEffect(remote, remoteValues), {pauses: false, rebound: false, resetsWrites: false, clearsChat: false});
 });
 
 test('a new URL or account pauses, and resets only a server that runs writes directly', () => {
-  assert.deepEqual(editEffect(remote, {...remoteValues, url: 'https://other.example.test/mcp'}), {pauses: true, resetsWrites: true, clearsChat: false});
-  assert.deepEqual(editEffect(remote, {...remoteValues, connection_id: ''}), {pauses: true, resetsWrites: true, clearsChat: false});
+  assert.deepEqual(editEffect(remote, {...remoteValues, url: 'https://other.example.test/mcp'}), {pauses: true, rebound: true, resetsWrites: true, clearsChat: false});
+  assert.deepEqual(editEffect(remote, {...remoteValues, connection_id: ''}), {pauses: true, rebound: true, resetsWrites: true, clearsChat: false});
   const approve = {...remote, write_policy: 'approve' as const};
-  assert.deepEqual(editEffect(approve, {...remoteValues, url: 'https://other.example.test/mcp'}), {pauses: true, resetsWrites: false, clearsChat: false});
+  assert.deepEqual(editEffect(approve, {...remoteValues, url: 'https://other.example.test/mcp'}), {pauses: true, rebound: true, resetsWrites: false, clearsChat: false});
 });
 
 test('a new private address pauses but keeps the write policy, as the gateway does', () => {
-  assert.deepEqual(editEffect(remote, {...remoteValues, allowed_private_ips: '127.0.0.1'}), {pauses: true, resetsWrites: false, clearsChat: false});
+  assert.deepEqual(editEffect(remote, {...remoteValues, allowed_private_ips: '127.0.0.1'}), {pauses: true, rebound: false, resetsWrites: false, clearsChat: false});
 });
 
 test('a command server ignores URL and account fields that a JSON draft can add', () => {
   const draft = {url: '', connection_id: '', command: 'npx', args: '-y\npkg', env: 'TOKEN'};
-  assert.deepEqual(editEffect(command, draft), {pauses: false, resetsWrites: false, clearsChat: false});
-  assert.deepEqual(editEffect(command, {...draft, command: 'node'}), {pauses: true, resetsWrites: true, clearsChat: false});
+  assert.deepEqual(editEffect(command, draft), {pauses: false, rebound: false, resetsWrites: false, clearsChat: false});
+  assert.deepEqual(editEffect(command, {...draft, command: 'node'}), {pauses: true, rebound: true, resetsWrites: true, clearsChat: false});
 });
 
 test('grant coverage counts only grants that still match the tool', () => {
@@ -41,8 +41,8 @@ test('grant coverage counts only grants that still match the tool', () => {
 
 test('a pause also turns off Confirm deletes in chat when the server had it on', () => {
   const chat = {...remote, chat_confirm: true};
-  assert.deepEqual(editEffect(chat, {...remoteValues, connection_id: ''}), {pauses: true, resetsWrites: true, clearsChat: true});
-  assert.deepEqual(editEffect(chat, {...remoteValues, allowed_private_ips: '127.0.0.1'}), {pauses: true, resetsWrites: false, clearsChat: true});
+  assert.deepEqual(editEffect(chat, {...remoteValues, connection_id: ''}), {pauses: true, rebound: true, resetsWrites: true, clearsChat: true});
+  assert.deepEqual(editEffect(chat, {...remoteValues, allowed_private_ips: '127.0.0.1'}), {pauses: true, rebound: false, resetsWrites: false, clearsChat: true});
   assert.equal(editEffect(chat, remoteValues).clearsChat, false);
 });
 
