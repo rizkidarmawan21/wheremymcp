@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react"
-import { CheckIcon, CircleStopIcon, PlusIcon, ShieldAlertIcon, TrendingDownIcon, TrendingUpIcon } from "lucide-react"
+import { BellOffIcon, CheckIcon, CircleStopIcon, PlusIcon, ShieldAlertIcon, TrendingDownIcon, TrendingUpIcon } from "lucide-react"
 import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from "recharts"
 
 import { useOwner } from "@/components/owner"
-import { Load, PageHeader, ReloadButton } from "@/components/page"
+import { ActionButton, Load, PageHeader, ReloadButton } from "@/components/page"
 import { useEmergencyStop } from "@/components/shell"
 import { useTour } from "@/components/tour"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -56,8 +56,22 @@ export function OverviewPage() {
         <ReloadButton query={query} />
       </PageHeader>
       <Load query={query}>
-        {({ counts, days, recent_events, servers, retention }) => (
+        {({ counts, days, recent_events, servers, retention, alerts_failed_at }) => (
           <>
+            {alerts_failed_at && (
+              <Alert variant="destructive">
+                <BellOffIcon />
+                <AlertTitle>Alerts are not reaching Telegram</AlertTitle>
+                <AlertDescription>
+                  <p>
+                    A message failed after three tries, last at {formatAgo(alerts_failed_at)}. Check the bot token and chat ID under <a href="#settings">Settings</a>. Sending resumes with the next event.
+                  </p>
+                  <ActionButton size="sm" variant="outline" className="mt-3" action={async () => { await v1("alerts/failure/dismiss", "POST"); await query.reload() }} success="Warning dismissed.">
+                    Dismiss warning
+                  </ActionButton>
+                </AlertDescription>
+              </Alert>
+            )}
             {stopped && (
               <Alert variant="destructive">
                 <CircleStopIcon />

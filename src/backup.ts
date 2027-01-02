@@ -88,6 +88,8 @@ function restoreWarnings(db:ReturnType<typeof validateDatabase>,writePolicyReset
   if(owner?.mfa_enabled)warnings.push('Two-step login is back on with the backup\'s authenticator. Turning it off is refused in public mode, so run the restored instance in private mode for that step, then set two-step login up again. Steps: docs/install/backup-restore.md.');
   if(db.prepare('SELECT count(*) FROM connection WHERE credential IS NOT NULL').pluck().get())warnings.push('Provider connections are back with the credentials stored in the backup. Revoke any key or account that was revoked after the backup, at the provider and in the dashboard, before use.');
   if(writePolicyReset!==undefined)warnings.push(`Every server is back at approval for each write and delete call.${writePolicyReset?` ${writePolicyReset} server(s) that ran their tools directly are set to ask again: turn "Let write and delete tools run without asking" on under MCP servers if you want that back.`:''}`);
+  warnings.push('Telegram alert settings are back as they were in the backup. A backup from before alerts existed turns them off. Check them under Settings.');
+  warnings.push("Allowed IP addresses are back as they were in the backup, so a list tightened after the backup is loosened again. Check each client's list under Agent clients.");
   return warnings;
 }
 // Writes the decrypted snapshot to output and returns its schema version. The snapshot is checked against the manifest digest.
@@ -151,6 +153,8 @@ export async function restoreBackup(file:string,key:Buffer,target:string,options
         if(schemaVersion>=5)writePolicyReset=db.prepare("UPDATE upstream SET write_policy='approve' WHERE write_policy<>'approve'").run().changes;
         // "Ask for deletes only" and the tool reviews belong to the live server, so a restored copy starts without them.
         db.prepare("DELETE FROM settings WHERE substr(key,1,14) IN ('writes_direct:','reviewed_tool:')").run();
+        // A failure seen before the backup is stale; the alert settings themselves come back as the backup holds them.
+        db.prepare("DELETE FROM settings WHERE key='alerts:failed_at'").run();
       })();db.pragma('wal_checkpoint(TRUNCATE)');warnings=restoreWarnings(db,writePolicyReset);}finally{db.close();}
       const handle=await open(scratch,'r');try{await handle.sync();}finally{await handle.close();}
       await rename(scratch,join(destination,'hub.sqlite'));await syncDir(destination);

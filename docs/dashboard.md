@@ -25,6 +25,10 @@ Unsupported providers are not offered. OAuth consent remains an external provide
 
 Native GitHub/Google/Slack connections expose native provider tools. A remote MCP OAuth connection instead asks for the OAuth client ID, the issuer and the MCP server URL; the dashboard derives `config.allowed_origin` from that URL. The URLs must be the exact HTTPS values expected by the remote service. BYO client secret is optional for a public OAuth client. After provider consent, register the remote MCP URL separately and select the stable remote OAuth connection. No remote server is registered automatically.
 
+## Alerts
+
+Settings has an Alerts card: a Telegram bot token and chat ID, a switch, Save (owner password and authenticator code), and Send test. The Overview page shows a warning when an alert could not be sent. See `docs/alerts.md`.
+
 ## Connecting a client
 
 **Show configuration** and the token dialog show **Command** first and **Config file** second. The command steps are for bash or zsh on Linux or macOS; Windows shells are not covered. No command or file contains the token. Checked against these versions:

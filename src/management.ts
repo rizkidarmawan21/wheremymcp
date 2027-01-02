@@ -4,13 +4,15 @@ import {Server,createMcpHandler,type Tool,type CallToolResult} from '@modelconte
 import {z} from 'zod';
 import {Hub,hashToken,httpError,type OwnerGuard} from './core.js';
 import {managedChanges} from './grant-mark.js';
+import {admitAddress} from './addresses.js';
 import {clientKinds} from './clients.js';
 import {managementBucketFull,tokenOrigin} from './gateway/chat-confirm.js';
 
 type Scope='read'|'write'|'delete';
 type CredentialSource='client'|'legacy';
 type Manager={id:string;name:string;scopes:string;token_hash:string;status:string;expires_at:number|null;source:CredentialSource};
-type Dispatch={id:string;hash:string;scope:Scope;method:HTTPMethods;url:string;source:CredentialSource;approved?:boolean};
+// ip is the address of the outer request. The injected request always comes from loopback, so alerts read it here.
+type Dispatch={id:string;hash:string;scope:Scope;method:HTTPMethods;url:string;source:CredentialSource;approved?:boolean;ip?:string};
 // Owner REST accepts delegation only through an exact one-use in-process ticket, never a management bearer header.
 const dispatchTickets=new Map<string,Dispatch>();
 const dispatchRequests=new WeakMap<FastifyRequest,Dispatch>();
@@ -27,6 +29,7 @@ function requireManager(hub:Hub,request:FastifyRequest,source:CredentialSource='
  if(!header?.startsWith(source==='legacy'?'Bearer wmm_':'Bearer umcp_')||header.length>512)throw httpError(401,'Management bearer token required');
  const row=hub.db.prepare(source==='legacy'?'SELECT * FROM management_client WHERE token_hash=?':'SELECT id,name,management_scopes AS scopes,token_hash,status,expires_at FROM client WHERE token_hash=?').get(hashToken(header.slice(7))) as Manager|undefined;
  if(!row||row.status!=='active'||(row.expires_at!==null&&row.expires_at<=Date.now()))throw httpError(401,'Management token is invalid or expired');
+ if(!admitAddress(hub,row.id,request.ip))throw httpError(401,'Management token is invalid or expired');
  hub.db.prepare(source==='legacy'?'UPDATE management_client SET last_used=? WHERE id=?':'UPDATE client SET last_used=? WHERE id=?').run(Date.now(),row.id);return {...row,source};
 }
 function authorize(hub:Hub,context:Dispatch,scope:Scope=context.scope):void{
@@ -54,6 +57,10 @@ export function isManagementDispatch(hub:Hub,request:FastifyRequest):boolean{
  authorize(hub,context);dispatchRequests.set(request,context);return true;
 }
 export function isDelegated(request:FastifyRequest):boolean{return dispatchRequests.has(request);}
+/** The address of the caller behind a delegated call, or undefined for any other request. */
+export function dispatchedIp(request:FastifyRequest):string|undefined{return dispatchRequests.get(request)?.ip;}
+/** The client whose token made a delegated call, so creation and rotation can inherit its address list. */
+export function delegatingClientId(request:FastifyRequest):string|undefined{return dispatchRequests.get(request)?.id;}
 export function withManagementAudit<T>(hub:Hub,request:FastifyRequest,work:()=>T):T{
  const context=dispatchRequests.get(request);return context?hub.withAuditPrincipal('management:'+context.id,work):work();
 }
@@ -203,7 +210,7 @@ export async function callManagementTool(app:FastifyInstance,hub:Hub,req:Fastify
    approved=true;hub.audit({principal:'management:'+manager.id,action:'management.approval.use',resource:taken.targetId??operation.name,detail:operation.name});
   }
   const ticket=randomBytes(32).toString('base64url');
-  dispatchTickets.set(ticket,{id:manager.id,hash:manager.token_hash,scope:operation.scope,method:operation.method,url,source,approved});
+  dispatchTickets.set(ticket,{id:manager.id,hash:manager.token_hash,scope:operation.scope,method:operation.method,url,source,approved,ip:req.ip});
   let result;
   try{result=await app.inject({method:operation.method,url,headers:{host:new URL(hub.config.origin).host,'x-wheremymcp-dispatch':ticket},...(body===undefined?{}:{payload:body as Record<string,unknown>})});}finally{dispatchTickets.delete(ticket);}
   const payload=result.json();

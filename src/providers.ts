@@ -182,8 +182,9 @@ export async function registerProviders(app:FastifyInstance,hub:Hub,guard:OwnerG
   const id=z.string().uuid().parse((request.params as any).id);requireConnection(hub,id);
   if((hub.db.prepare('SELECT COUNT(*) AS n FROM upstream WHERE connection_id=?').get(id) as any).n)throw httpError(409,'Connection is bound to an MCP server. Unbind or delete the server first.');
   if((hub.db.prepare('SELECT COUNT(*) AS n FROM profile_grant WHERE connection_id=?').get(id) as any).n)throw httpError(409,'Connection is referenced by profile grants. Remove those grants before deleting the account.');
+  const label=hub.db.prepare('SELECT alias FROM connection WHERE id=?').pluck().get(id) as string|undefined;
   hub.db.transaction(()=>{hub.db.prepare('DELETE FROM oauth_state WHERE connection_id=?').run(id);hub.db.prepare('DELETE FROM connection WHERE id=?').run(id);})();
-  hub.audit({principal:'owner',action:'connection.delete',resource:id});return {deleted:true};
+  hub.audit({principal:'owner',action:'connection.delete',resource:id,label});return {deleted:true};
  });
  app.post('/api/v1/connections/:id/revoke',route,async(request)=>manager.revoke(z.string().uuid().parse((request.params as any).id)));
  app.post('/api/v1/connections/:id/oauth/start',route,async(request)=>{const id=z.string().uuid().parse((request.params as any).id);return requireConnection(hub,id).provider==='remote_oauth'?manager.remote.start(id,request.ownerSession!.id):manager.startOAuth(id,request.ownerSession!.id);});

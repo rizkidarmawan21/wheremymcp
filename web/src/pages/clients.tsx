@@ -17,6 +17,11 @@ import { useQuery, v1 } from "@/lib/api"
 import { formatAgo, formatDate } from "@/lib/format"
 import type { Client, ClientConfig, LegacyManager, Profile, Scope } from "@/lib/types"
 
+interface AddressView {
+  allowed_ips: string[]
+  seen: { ip: string; first_seen: number; last_seen: number }[]
+}
+
 const kinds: Record<string, string> = {
   claude: "Claude Code",
   codex: "Codex",
@@ -135,6 +140,52 @@ function CommandSteps({ command }: { command: NonNullable<ClientConfig["command"
           <p>{command.reload}</p>
         </li>
       </ol>
+    </div>
+  )
+}
+
+/** Owner only. An empty list allows any address; a listed address is the one the gateway sees, which a device inside the network can fake. */
+function Addresses({ client, reload }: { client: Pick<Client, "id" | "name">; reload: () => Promise<void> }) {
+  const { close } = useDialogs()
+  const ownerFields = useOwnerFields()
+  const query = useQuery(() => v1<AddressView>(`clients/${client.id}/addresses`))
+  if (query.error) return <p role="alert" className="text-destructive">{query.error.message}</p>
+  if (!query.data) return <Skeleton className="h-32 w-full" />
+  const { allowed_ips, seen } = query.data
+  return (
+    <div className="space-y-5">
+      <Form
+        submit="Save addresses"
+        fields={[
+          { name: "allowed_ips", label: "Allowed addresses", type: "lines", value: allowed_ips, hint: "One address or range per line, such as 203.0.113.0/24." },
+          ...ownerFields,
+        ]}
+        onSubmit={async (data) => {
+          await v1(`clients/${client.id}/addresses`, "PUT", data)
+          close()
+          toast.success("Allowed addresses saved.")
+          await reload()
+        }}
+      />
+      <div className="space-y-2">
+        <h3 className="text-sm font-medium">Recent addresses</h3>
+        {seen.length ? (
+          <ul className="max-h-60 divide-y overflow-y-auto rounded-lg border">
+            {seen.map((entry) => (
+              <li key={entry.ip} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-3 py-2 text-sm">
+                <span className="font-mono wrap-anywhere">{entry.ip}</span>
+                <span className="text-muted-foreground">First {formatDate(entry.first_seen)}, last {formatAgo(entry.last_seen)}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-muted-foreground">No address has used this token yet.</p>
+        )}
+        <p className="text-xs text-muted-foreground">Nothing is selected for you. Type an address into the list above to allow it.</p>
+      </div>
+      <p className="text-sm text-muted-foreground">
+        This check uses the address the gateway sees. A device inside your private network that can reach the gateway port directly can send a forwarded address and pass it. Allow only addresses outside that network, and keep the port reachable only through the reverse proxy.
+      </p>
     </div>
   )
 }
@@ -298,6 +349,7 @@ export function ClientsPage() {
                               >
                                 Management access
                               </DropdownMenuItem>
+                              <DropdownMenuItem onSelect={() => open({ title: `Allowed addresses of ${client.name}`, description: "Allowed IP addresses. Leave empty to allow any. A token used from another address is refused.", wide: true, body: <Addresses client={client} reload={query.reload} /> })}>Allowed addresses</DropdownMenuItem>
                               {!expired(client) && <DropdownMenuItem onSelect={() => rotate(client)}>{client.status === "active" ? "Replace token" : "Reactivate with a new token"}</DropdownMenuItem>}
                               {client.status === "active" && (
                                 <>
@@ -363,6 +415,20 @@ function Legacy({ managers, reload }: { managers: LegacyManager[]; reload: () =>
             <ClientStatus client={manager} />
             {manager.status === "active" && !expired(manager) && (
               <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    open({
+                      title: `Allowed addresses of ${manager.name}`,
+                      description: "Allowed IP addresses. Leave empty to allow any. A token used from another address is refused.",
+                      wide: true,
+                      body: <Addresses client={manager} reload={reload} />,
+                    })
+                  }
+                >
+                  Allowed addresses
+                </Button>
                 <Button
                   size="sm"
                   variant="outline"

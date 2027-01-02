@@ -13,8 +13,9 @@ import { registerAdmin } from './admin.js';
 import { registerProviders } from './providers.js';
 import { registerGateway, maxTools } from './gateway/index.js';
 import { createLog, requestId, type Sink } from './log.js';
+import { registerAlerts, requestIp } from './alerts.js';
 import { registerOperations } from './backup.js';
-import {registerManagement,managementApiGuard,isManagementDispatch,withManagementAudit} from './management.js';
+import {registerManagement,managementApiGuard,isManagementDispatch,withManagementAudit,dispatchedIp} from './management.js';
 
 export async function createApp(hub:Hub,sink?:Sink){
   const log=createLog(sink);
@@ -38,7 +39,7 @@ export async function createApp(hub:Hub,sink?:Sink){
     dropped=0;
   });
   // Injection starts a new async context; bind the manager principal when the delegated handler runs.
-  app.addHook('onRoute',options=>{const handler=options.handler;options.handler=function(request,reply){return requestId.run(request.id,()=>withManagementAudit(hub,request,()=>handler.call(this,request,reply)));};});
+  app.addHook('onRoute',options=>{const handler=options.handler;options.handler=function(request,reply){return requestIp.run(dispatchedIp(request)??request.ip,()=>requestId.run(request.id,()=>withManagementAudit(hub,request,()=>handler.call(this,request,reply))));};});
   await app.register(cookie);
   await app.register(rateLimit,{global:true,max:300,timeWindow:'1 minute',keyGenerator:req=>req.ip,cache:10000});
   const expected=new URL(config.origin);const hosts=new Set([expected.host]);
@@ -94,7 +95,7 @@ export async function createApp(hub:Hub,sink?:Sink){
     catch{return reply.code(503).send({status:'unavailable'});}
   });
   const owner=ownerGuard(hub),guard=managementApiGuard(hub,owner);
-  await registerAuth(app,hub,owner);await registerAdmin(app,hub,guard);await registerProviders(app,hub,guard,log);await registerGateway(app,hub,guard,log);await registerOperations(app,hub,owner);await registerManagement(app,hub,owner);
+  await registerAuth(app,hub,owner);await registerAdmin(app,hub,guard);await registerProviders(app,hub,guard,log);await registerGateway(app,hub,guard,log);await registerOperations(app,hub,owner);await registerManagement(app,hub,owner);await registerAlerts(app,hub,owner);
   await app.register(staticPlugin,{root:fileURLToPath(new URL('../public/',import.meta.url)),prefix:'/',index:['index.html'],setHeaders(reply){reply.header('Cache-Control','no-cache');}});
   let pruning=false;const interval=setInterval(()=>{if(pruning)return;pruning=true;try{hub.prune();}finally{pruning=false;}},60000);interval.unref();
   app.addHook('onClose',async()=>{clearInterval(interval);});

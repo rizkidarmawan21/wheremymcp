@@ -121,6 +121,8 @@ export interface Overview {
   counts: Record<string, number>
   emergency_stop: boolean
   recent_events: AuditEvent[]
+  /** Time of the last alert that failed after every try. Stays until Dismiss or a successful test message. Not sent to management. */
+  alerts_failed_at?: number | null
 }
 
 export const serverReady = (tool: Tool) =>

@@ -15,7 +15,7 @@ const global6 = new BlockList(); global6.addSubnet('2000::',3,'ipv6');
 const reserved6 = new BlockList();
 for(const [address,prefix] of [['2001::',23],['2001:db8::',32],['2002::',16],['3fff::',20]] as const) reserved6.addSubnet(address,prefix,'ipv6');
 
-function normalize(address: string): string {
+export function normalize(address: string): string {
   if (!isIP(address) || address.includes('%')) throw new Error('invalid_address');
   if (isIP(address) === 4) return address;
   const host = new URL(`http://[${address}]/`).hostname.slice(1,-1);
