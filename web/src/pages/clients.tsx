@@ -145,7 +145,7 @@ function CommandSteps({ command }: { command: NonNullable<ClientConfig["command"
 }
 
 /** Owner only. An empty list allows any address; a listed address is the one the gateway sees, which a device inside the network can fake. */
-function Addresses({ client, reload }: { client: Client; reload: () => Promise<void> }) {
+function Addresses({ client, reload }: { client: Pick<Client, "id" | "name">; reload: () => Promise<void> }) {
   const { close } = useDialogs()
   const ownerFields = useOwnerFields()
   const query = useQuery(() => v1<AddressView>(`clients/${client.id}/addresses`))
@@ -415,6 +415,20 @@ function Legacy({ managers, reload }: { managers: LegacyManager[]; reload: () =>
             <ClientStatus client={manager} />
             {manager.status === "active" && !expired(manager) && (
               <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    open({
+                      title: `Allowed addresses of ${manager.name}`,
+                      description: "Allowed IP addresses. Leave empty to allow any. A token used from another address is refused.",
+                      wide: true,
+                      body: <Addresses client={manager} reload={reload} />,
+                    })
+                  }
+                >
+                  Allowed addresses
+                </Button>
                 <Button
                   size="sm"
                   variant="outline"

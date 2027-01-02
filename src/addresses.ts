@@ -41,10 +41,13 @@ export function rangeText({ family, base, prefix }: AddressRange): string {
   return prefix === (family === 4 ? 32 : 128) ? base : `${base}/${prefix}`;
 }
 
+/** An IPv6 range never matches an IPv4 address, and the reverse. Client addresses are canonical, so mapped ones are IPv4. */
 function covers(range: AddressRange, address: string): boolean {
+  const family = isIP(address);
+  if (family !== range.family) return false;
   const list = new BlockList();
   list.addSubnet(range.base, range.prefix, range.family === 4 ? 'ipv4' : 'ipv6');
-  return list.check(address, isIP(address) === 4 ? 'ipv4' : 'ipv6');
+  return list.check(address, family === 4 ? 'ipv4' : 'ipv6');
 }
 
 function contains(outer: AddressRange, inner: AddressRange): boolean {
@@ -55,6 +58,8 @@ function contains(outer: AddressRange, inner: AddressRange): boolean {
 export function validateAllowedAddresses(entries: string[], trustedProxies: string[]): string[] {
   if (entries.length > maxAllowedAddresses) throw badRequest(`At most ${maxAllowedAddresses} addresses can be allowed.`);
   const trusted = trustedProxies.map(parseRange);
+  // An IPv6 range that covers the IPv4-mapped form of a trusted proxy would also cover the proxy, so it is refused too.
+  trusted.push(...trusted.filter(proxy => proxy.family === 4).map(proxy => ({ family: 6 as const, base: `::ffff:${proxy.base}`, prefix: proxy.prefix + 96 })));
   const texts = entries.map(entry => {
     const range = parseRange(entry);
     if (range.prefix === 0) throw badRequest('A range of /0 would allow every address. List the addresses you use.');

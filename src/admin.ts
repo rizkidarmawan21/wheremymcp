@@ -163,6 +163,8 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
     for(const [field,value] of [['profile_id',q.profile_id],['account_id',q.account_id],['account_alias',q.account_alias]] as const){if(value!==undefined){where.push(`${field}=?`);values.push(value);}}
     const events=hub.db.prepare(`SELECT * FROM audit_event${where.length?' WHERE '+where.join(' AND '):''} ORDER BY ts DESC,id DESC LIMIT ?`).all(...values,q.limit) as any[];
     for(const event of events)parseDetail(event);
+    // The address of a refused token stays with the owner; a management reader sees that the refusal happened.
+    if(isDelegated(request))for(const event of events)if(event.action==='client.ip_refused')event.detail='';
     const last=events.at(-1);return {events,next_before:events.length===q.limit?last.ts:null,next_cursor:events.length===q.limit?Buffer.from(JSON.stringify({ts:last.ts,id:last.id})).toString('base64url'):null};
   });
   const counts=()=>({...Object.fromEntries(['connection','upstream','tool','client','profile','skill'].map(table=>[`${table}s`,(hub.db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as {count:number}).count])),

@@ -65,6 +65,25 @@ test('a range that is, contains or sits inside a trusted proxy address or range 
   assert.throws(() => validateAllowedAddresses(['::ffff:100.64.7.9'],['100.64.7.9']), {statusCode:400});
 });
 
+test('IPv6 ranges never match IPv4 clients, and an IPv6 range covering a trusted IPv4 proxy is refused', async t => {
+  // ::/1, ::/80 and ::ffff:0:0:0/64 all cover the IPv4-mapped form of the proxy below, so they are refused at save time.
+  for (const entry of ['::/1', '::/80', '::ffff:0:0:0/64'])
+    assert.throws(() => validateAllowedAddresses([entry], ['100.64.7.9']), {statusCode: 400}, entry);
+  // Without such a proxy they are valid lists, and they admit IPv6 addresses only.
+  assert.deepEqual(validateAllowedAddresses(['::/1', '::/80', '::ffff:0:0:0/64'], ['8000::1']), ['::/1', '::/80', '::ffff:0:0:0/64']);
+  const dir = await mkdtemp(join(tmpdir(), 'wmcp-client-addresses-family-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const key = randomBytes(32), config = loadConfig({HUB_DATA_DIR: dir});
+  await writeFile(config.masterKeyFile, key, {mode:0o600});
+  const hub = new Hub(':memory:', key, config);
+  t.after(() => hub.close());
+  const id = '00000000-0000-4000-8000-000000000002';
+  writeAllowedAddresses(hub, id, ['::/1', '::/80', '::ffff:0:0:0/64']);
+  assert.equal(admitAddress(hub, id, '203.0.113.7'), false, 'an IPv4 client is not in an IPv6 range');
+  assert.equal(admitAddress(hub, id, '100.64.7.9'), false, 'the IPv4 proxy address is not in an IPv6 range');
+  assert.equal(admitAddress(hub, id, '2001:db8::5'), true);
+});
+
 test('admitAddress: an empty list allows any address, a list allows its members only and audits one refusal per window', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'wmcp-client-addresses-unit-'));
   t.after(() => rm(dir, {recursive:true, force:true}));
@@ -126,6 +145,21 @@ test('history lists the addresses that passed, with times, and not the refused o
   assert.equal(f.hub.db.prepare('SELECT count(*) FROM client WHERE id=? AND status=\'active\'').pluck().get(a.id), 1);
 });
 
+test('a management client reads the audit log without the address of a refused token; the owner still sees it', async t => {
+  const f = await fixture(t);
+  const a = await f.agent('audited', ['203.0.113.0/24']);
+  assert.equal((await f.call('GET', '/mcp', a.token, '198.51.100.9')).statusCode, 401);
+  const issued = (await f.owner('POST', '/api/v1/management/clients', {name:'Reader', scopes:['read'], password})).json();
+  const reader = await f.connect(issued.token);
+  const read = await reader.callTool({name:'audit_list', arguments:{limit:100}});
+  assert.equal(read.isError, undefined);
+  const text = JSON.stringify(read.content);
+  assert(text.includes('client.ip_refused'), 'the refusal is listed');
+  assert.equal(text.includes('198.51.100.9'), false, 'the management reader does not see the address');
+  const owner = (await f.owner('GET', '/api/v1/audit?action=client.ip_refused')).json();
+  assert(JSON.stringify(owner.events).includes('ip:198.51.100.9'), 'the owner sees the address');
+});
+
 test('the owner edits the list with a password, validation applies, and management cannot read or change it', async t => {
   const f = await fixture(t);
   const a = await f.agent('tablet');
@@ -148,7 +182,10 @@ test('the owner edits the list with a password, validation applies, and manageme
 test('/mcp/manage with an older management token checks the list on the outer request', async t => {
   const f = await fixture(t);
   const issued = (await f.owner('POST', '/api/v1/management/clients', {name:'Older', scopes:['read'], password})).json();
-  f.hub.setSetting('client_ips:' + issued.client.id, JSON.stringify(['203.0.113.0/24']));
+  // The owner edits the list of an older token through the same route as an agent client.
+  const put = await f.owner('PUT', `/api/v1/clients/${issued.client.id}/addresses`, {allowed_ips:['203.0.113.0/24'], password});
+  assert.equal(put.statusCode, 200, put.body);
+  assert.deepEqual(f.hub.setting('client_ips:' + issued.client.id) && JSON.parse(f.hub.setting('client_ips:' + issued.client.id)!), ['203.0.113.0/24']);
   const path = '/mcp/manage';
   const headers = {host: f.host, authorization: 'Bearer ' + issued.token};
   assert.equal((await f.app.inject({method:'GET', url:path, headers, remoteAddress:'198.51.100.9'})).statusCode, 401);
