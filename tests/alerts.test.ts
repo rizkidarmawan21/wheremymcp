@@ -459,7 +459,7 @@ test('within a kind the summary alternates newest and oldest', async t=>{
  for(let i=0;i<6;i++)f.hub.audit({principal:'management:m1',action:'upstream.delete',resource:'x',label:`Server ${i}`});
  await until(()=>s.calls.length>=1,'first message');
  // Set the times by hand: Server 5 is the newest, Server 0 the oldest.
- for(const row of (f.channel as any).rows as Array<{key:string;at:number}>)row.at=Number(row.key.includes('Server 0')?0:1000*(Number(/Server (\d)/.exec(row.key)?.[1])));
+ for(const row of ((f.channel as any).rows as Map<string,{key:string;at:number}>).values())row.at=Number(row.key.includes('Server 0')?0:1000*(Number(/Server (\d)/.exec(row.key)?.[1])));
  (f.channel as any).flushSummary(Date.now()+11*60_000);
  await until(()=>s.calls.some(c=>String(c.body.text).includes('Management deleted an item')&&String(c.body.text).startsWith('wheremymcp: alerts held back')),'summary');
  const summary=s.calls.map(c=>String(c.body.text)).find(text=>text.startsWith('wheremymcp: alerts held back'))!;
@@ -484,4 +484,52 @@ test('repeats from another address or another resource keep their own line', asy
  assert.ok(lines.some(line=>line.includes('(4 times')&&line.includes('IP: 198.51.100.1')),summary);
  assert.ok(lines.some(line=>line.includes('(3 times')&&line.includes('IP: 198.51.100.1')),summary);
  assert.ok(lines.some(line=>line.includes('(2 times')&&line.includes('IP: 198.51.100.2')),summary);
+});
+
+test('each title keeps at most 200 lines and counts the rest', async t=>{
+ const s=stub();const f=await fixture(t,s.fetcher);
+ await enable(f,s,true,{token,chat_id:chatId});
+ for(let i=0;i<260;i++)f.hub.audit({principal:'owner',action:'upstream.disable',resource:randomUUID()});
+ await until(()=>s.calls.length>=1,'first message');
+ await new Promise(resolve=>setTimeout(resolve,20));
+ const rows=(f.channel as any).rows as Map<string,unknown>;
+ assert.equal(rows.size,200);
+ (f.channel as any).flushSummary(Date.now()+11*60_000);
+ await until(()=>s.calls.some(c=>String(c.body.text).startsWith('wheremymcp: alerts held back')),'summary');
+ const summary=s.calls.map(c=>String(c.body.text)).find(text=>text.startsWith('wheremymcp: alerts held back'))!;
+ assert.ok(summary.includes('Pending in total: 259.'),summary.slice(0,200));
+ assert.ok(summary.includes('Server disabled: 259 pending, 59 not listed'),summary.slice(0,400));
+});
+
+test('account rotation, allowed-address changes and chat confirmation on are alerts; chat confirmation off is not', async t=>{
+ const s=stub();const f=await fixture(t,s.fetcher);
+ await enable(f,s,true,{token,chat_id:chatId});
+ f.hub.db.prepare("INSERT INTO connection(id,provider,alias,status,created_at) VALUES(?,'api_key','Billing','active',0)").run('c1');
+ f.hub.audit({principal:'owner',action:'client.addresses_update',resource:'x',detail:'count=1'});
+ f.hub.audit({principal:'owner',action:'connection.rotate',resource:'c1'});
+ f.hub.audit({principal:'owner',action:'upstream.chat_confirm',resource:'x',detail:'off'});
+ f.hub.audit({principal:'owner',action:'upstream.chat_confirm',resource:'x',detail:'on'});
+ await until(()=>s.calls.length>=3,'three alerts');
+ await new Promise(resolve=>setTimeout(resolve,20));
+ const texts=s.calls.map(c=>String(c.body.text));
+ assert.equal(texts.length,3,texts.join('\n---\n'));
+ assert.ok(texts[0]!.startsWith('wheremymcp: Allowed addresses changed'),texts[0]);
+ assert.ok(texts[1]!.startsWith('wheremymcp: Account secret replaced'),texts[1]);
+ assert.ok(texts[1]!.includes('Item: Billing'),texts[1]);
+ assert.ok(texts[2]!.startsWith('wheremymcp: Chat confirmation turned on'),texts[2]);
+ assert.ok(!texts.some(text=>text.includes('Chat confirmation turned off')));
+});
+
+test('a bulk enable sends one "Tools enabled in bulk" alert, not one per tool; a single tool change still alerts', async t=>{
+ const s=stub();const f=await fixture(t,s.fetcher);
+ await enable(f,s,true,{token,chat_id:chatId});
+ for(let i=0;i<3;i++)f.hub.audit({principal:'owner',action:'tool.approve',resource:`t${i}`,detail:'trusted_server_annotations'});
+ f.hub.audit({principal:'owner',action:'upstream.tools.auto_approve',resource:'u1',detail:'explicit_server_trust'});
+ f.hub.audit({principal:'owner',action:'tool.approve',resource:'t9'});
+ await until(()=>s.calls.length>=2,'two alerts');
+ await new Promise(resolve=>setTimeout(resolve,20));
+ const texts=s.calls.map(c=>String(c.body.text));
+ assert.equal(texts.length,2,texts.join('\n---\n'));
+ assert.ok(texts[0]!.startsWith('wheremymcp: Tools enabled in bulk'),texts[0]);
+ assert.ok(texts[1]!.startsWith('wheremymcp: Tool class or enable changed'),texts[1]);
 });

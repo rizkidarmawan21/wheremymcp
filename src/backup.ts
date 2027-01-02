@@ -89,6 +89,7 @@ function restoreWarnings(db:ReturnType<typeof validateDatabase>,writePolicyReset
   if(db.prepare('SELECT count(*) FROM connection WHERE credential IS NOT NULL').pluck().get())warnings.push('Provider connections are back with the credentials stored in the backup. Revoke any key or account that was revoked after the backup, at the provider and in the dashboard, before use.');
   if(writePolicyReset!==undefined)warnings.push(`Every server is back at approval for each write and delete call.${writePolicyReset?` ${writePolicyReset} server(s) that ran their tools directly are set to ask again: turn "Let write and delete tools run without asking" on under MCP servers if you want that back.`:''}`);
   warnings.push('Telegram alert settings are back as they were in the backup. A backup from before alerts existed turns them off. Check them under Settings.');
+  warnings.push("Allowed IP addresses are back as they were in the backup, so a list tightened after the backup is loosened again. Check each client's list under Agent clients.");
   return warnings;
 }
 // Writes the decrypted snapshot to output and returns its schema version. The snapshot is checked against the manifest digest.

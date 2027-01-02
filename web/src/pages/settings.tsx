@@ -3,10 +3,14 @@ import { toast } from "sonner"
 import { Form, useOwnerFields } from "@/components/form"
 import { ActionButton, Code, Details, Load, PageHeader, ReloadButton } from "@/components/page"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { useState } from "react"
+
 import { useQuery, v1 } from "@/lib/api"
 
 export function SettingsPage() {
   const ownerFields = useOwnerFields()
+  // Bumped after a save, so the form starts again empty: no token, chat ID or password stays on screen.
+  const [formKey, setFormKey] = useState(0)
   const query = useQuery(async () => {
     const [settings, diagnostics, alerts] = await Promise.all([v1("settings"), v1("system/diagnostics"), v1("alerts")])
     return { settings, diagnostics, alerts }
@@ -50,6 +54,7 @@ export function SettingsPage() {
                     : "No bot is set up yet. Create one with @BotFather, send it a message, then enter its token and your chat ID."}
                 </p>
                 <Form
+                  key={formKey}
                   submit="Save alerts"
                   fields={[
                     { name: "enabled", label: "Send alerts", type: "switch", value: alerts.enabled },
@@ -58,9 +63,12 @@ export function SettingsPage() {
                     ...ownerFields,
                   ]}
                   onSubmit={async ({ enabled, token, chat_id, password, totp }) => {
+                    if (token && !chat_id) throw new Error("Enter the chat ID too. Alerts need the bot token and the chat ID together.")
+                    if (chat_id && !token && !alerts.configured) throw new Error("Enter the bot token too. Alerts need the bot token and the chat ID together.")
                     await v1("alerts", "PUT", { enabled, telegram: token || chat_id ? { token, chat_id } : undefined, password, totp })
                     toast.success(enabled ? "Alerts saved." : "Alerts turned off.")
                     await query.reload()
+                    setFormKey((key) => key + 1)
                   }}
                 />
                 <ActionButton variant="outline" disabled={!alerts.configured} action={() => v1("alerts/test", "POST")} success="Test message sent.">

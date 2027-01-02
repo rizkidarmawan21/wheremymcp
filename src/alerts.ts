@@ -22,7 +22,7 @@ const minuteMs = 60_000, hourMs = 3_600_000;
 const perKindPerHour = 20;
 const maxMessage = 3800;          // Telegram allows 4096 characters; the rest is room for the header
 const maxSummaries = 3;           // messages sent per summary; the rest wait for the next one
-const deleteRowsPerTitle = 200;
+const rowsPerTitle = 200;
 const maxRetryAfterSeconds = 60;
 
 const titles = {
@@ -41,6 +41,9 @@ const titles = {
   'policy.profile_access': 'Profile access changed',
   'policy.emergency_stop': 'Emergency stop changed',
   'policy.alerts_changed': 'Alert settings changed',
+  'client.addresses_changed': 'Allowed addresses changed',
+  'policy.account_rotated': 'Account secret replaced',
+  'policy.chat_confirm_on': 'Chat confirmation turned on',
   'delete.run': 'Delete ran',
   'delete.management': 'Management deleted an item',
 } as const;
@@ -96,7 +99,18 @@ function classify(hub: Hub, event: AuditInput): Alert | undefined {
       return { kind: 'policy.server_enabled', server: serverName(resource), ip };
     case 'upstream.tools.auto_approve':
       return { kind: 'policy.tools_enabled', server: serverName(resource), ip };
+    case 'client.addresses_update':
+      return { kind: 'client.addresses_changed', client: clientName(resource), ip };
+    case 'connection.rotate': {
+      const alias = hub.db.prepare('SELECT alias FROM connection WHERE id=?').pluck().get(resource) as string | undefined;
+      return { kind: 'policy.account_rotated', item: alias, ip };
+    }
+    case 'upstream.chat_confirm':
+      if (detail !== 'on') return undefined;
+      return { kind: 'policy.chat_confirm_on', server: serverName(resource), ip };
     case 'tool.approve': {
+      // The bulk enable audits each tool with this detail; the one "Tools enabled in bulk" alert covers the whole action.
+      if (detail === 'trusted_server_annotations') return undefined;
       const tool = toolOf(resource);
       return { kind: 'policy.tool_changed', client: clientName(actor), server: tool?.server, tool: tool?.tool, ip };
     }
@@ -157,15 +171,15 @@ interface Job { text: string; taken?: Array<[Row, number]>; overflow?: Array<[st
  * Sends alerts after the action has been audited, never in its path. Each kind may send once a minute and twenty
  * times an hour. A held alert waits in a summary, sent at most every ten minutes and never while an earlier one is
  * still queued. Repeats of the same client, server, tool and item share one line with a count. The summary gives each
- * title its newest lines in turn, so a flood of one kind cannot push out another. Delete kinds keep 200 lines per
- * title and count the rest; policy and client kinds are never only counted. The queue is in memory, so a restart
+ * title its newest lines in turn, so a flood of one kind cannot push out another. Each title keeps 200 lines and
+ * counts the rest in the summary. The queue is in memory, so a restart
  * loses what is not yet sent.
  */
 export class AlertChannel {
   private queue: Job[] = [];
   private draining = false;
   private sent = new Map<Kind, number[]>();
-  private rows: Row[] = [];
+  private rows = new Map<string, Row>();
   private overflow = new Map<string, number>();
   private lastSummary = 0;
   private timer: NodeJS.Timeout;
@@ -215,35 +229,37 @@ export class AlertChannel {
   close(): void {
     clearInterval(this.timer);
     this.queue = [];
-    this.rows = [];
+    this.rows.clear();
     this.overflow.clear();
   }
 
   private pending(): number {
-    return this.rows.reduce((sum, row) => sum + row.count, 0) + [...this.overflow.values()].reduce((sum, count) => sum + count, 0);
+    return [...this.rows.values()].reduce((sum, row) => sum + row.count, 0) + [...this.overflow.values()].reduce((sum, count) => sum + count, 0);
   }
 
   private hold(alert: Alert, title: string, now: number, resource?: string): void {
     const line = fields(alert, now).join(', ');
     // Repeats share a line only from the same resource and address; another address or resource keeps its own line.
     const key = [title, resource, alert.ip, alert.client, alert.server, alert.tool, alert.item].map(part => clean(part ?? '', 200)).join('\u0000');
-    const row = this.rows.find(entry => entry.key === key);
+    const row = this.rows.get(key);
     if (row) { row.count++; row.line = line; row.at = now; return; }
-    if (alert.kind.startsWith('delete.') && this.rows.filter(entry => entry.title === title).length >= deleteRowsPerTitle) {
+    // Past the cap a title's new events are counted, not listed, so one flood cannot grow the list without limit.
+    const listed = [...this.rows.values()].filter(entry => entry.title === title).length;
+    if (listed >= rowsPerTitle) {
       this.overflow.set(title, (this.overflow.get(title) ?? 0) + 1);
       return;
     }
-    this.rows.push({ title, key, line, count: 1, at: now });
+    this.rows.set(key, { title, key, line, count: 1, at: now });
   }
 
   private flushSummary(now: number): void {
-    if (this.rows.length === 0 && this.overflow.size === 0) return;
-    if (!enabled(this.hub)) { this.rows = []; this.overflow.clear(); return; }
+    if (this.rows.size === 0 && this.overflow.size === 0) return;
+    if (!enabled(this.hub)) { this.rows.clear(); this.overflow.clear(); return; }
     // An earlier summary still queued would report the same rows, so wait for it.
     if (now - this.lastSummary < summaryGapMs || this.queue.length >= queueLimit || this.queue.length > 0) return;
     this.lastSummary = now;
     const header = `wheremymcp: alerts held back by the flood limit. Pending in total: ${this.pending()}.\nTime: ${new Date(now).toISOString()}`;
-    const titles = [...new Set(this.rows.map(row => row.title))];
+    const titles = [...new Set([...this.rows.values()].map(row => row.title))];
     // Within a title, the order alternates newest and oldest, so a summary shows both ends of a long run.
     const alternate = (list: Row[]): Row[] => {
       const out: Row[] = [];
@@ -253,7 +269,7 @@ export class AlertChannel {
       }
       return out;
     };
-    const newest = new Map(titles.map(title => [title, alternate(this.rows.filter(row => row.title === title).sort((a, b) => b.at - a.at))]));
+    const newest = new Map(titles.map(title => [title, alternate([...this.rows.values()].filter(row => row.title === title).sort((a, b) => b.at - a.at))]));
     // Round robin: each title's next row in turn, so every kind appears before any kind repeats.
     const order: Row[] = [];
     for (let depth = 0; ; depth++) {
@@ -305,10 +321,7 @@ export class AlertChannel {
   private consume(job: Job): void {
     for (const [row, count] of job.taken ?? []) {
       row.count -= count;
-      if (row.count <= 0) {
-        const at = this.rows.indexOf(row);
-        if (at >= 0) this.rows.splice(at, 1);
-      }
+      if (row.count <= 0) this.rows.delete(row.key);
     }
     for (const [title, count] of job.overflow ?? []) {
       const left = (this.overflow.get(title) ?? 0) - count;
