@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { Hub, hashToken, httpError, SCHEMA_VERSION, type OwnerGuard } from './core.js';
 import {managementScopes,verifyOwnerStepUp,isDelegated,assertDelegation,assertManagementApproved,clearManagementApprovals,clearManagementRequests} from './management.js';
-import {grantRequired,grantRequiredSql,setGrantRequired,clearManagedChanges} from './grant-mark.js';
+import {grantRequired,grantReason,grantRequiredSql,setGrantRequired,clearManagedChanges} from './grant-mark.js';
 import {clientKinds,clientConfig} from './clients.js';
 import {pendingApprovals} from './gateway/pending.js';
 import {acceptClientToken,acceptedToken,chatQuestions,markClientToken,ownerToken,tokenOrigin,tokenVersion,undoClientToken} from './gateway/chat-confirm.js';
@@ -25,27 +25,30 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
   app.get('/api/v1/profiles/:id',route,async(request)=>{
     const id=params(request);const profile=hub.db.prepare('SELECT * FROM profile WHERE id=?').get(id);if(!profile)throw httpError(404,'Profile not found');
     // Servers whose grants the owner must save again after a change by management.
-    return {...profile,profile,grants:hub.db.prepare('SELECT * FROM profile_grant WHERE profile_id=?').all(id),review_servers:hub.db.prepare(`SELECT id,name FROM upstream WHERE id IN (${grantRequiredSql}) ORDER BY name`).all()};
+    const review=(hub.db.prepare(`SELECT id,name FROM upstream WHERE id IN (${grantRequiredSql}) ORDER BY name`).all() as {id:string;name:string}[]).map(row=>({...row,reason:grantReason(hub,row.id)}));
+    return {...profile,profile,grants:hub.db.prepare('SELECT * FROM profile_grant WHERE profile_id=?').all(id),review_servers:review};
   });
   app.put('/api/v1/profiles/:id/grants',route,async(request)=>{
     const id=params(request);if(!hub.db.prepare('SELECT id FROM profile WHERE id=?').get(id))throw httpError(404,'Profile not found');
     const body=z.object({grants:z.array(z.object({tool_id:idSchema,connection_id:idSchema.nullable().optional(),action_class:z.enum(['read','write','delete'])}).strict()).max(5000),confirm_server_ids:z.array(idSchema).max(128).optional()}).strict().parse(request.body);
     hub.db.transaction(()=>{
-      hub.db.prepare('DELETE FROM profile_grant WHERE profile_id=?').run(id);const seen=new Set<string>(),servers=new Set<string>();
+      const existing=new Set(hub.db.prepare('SELECT tool_id FROM profile_grant WHERE profile_id=?').pluck().all(id) as string[]);
+      hub.db.prepare('DELETE FROM profile_grant WHERE profile_id=?').run(id);const seen=new Set<string>(),servers=new Set<string>(),newTools:{upstream_id:string}[]=[];
       for(const grant of body.grants){
         if(seen.has(grant.tool_id))throw httpError(400,'Duplicate tool grant');seen.add(grant.tool_id);
         const tool=hub.db.prepare('SELECT t.risk,u.connection_id,u.id AS upstream_id FROM tool t JOIN upstream u ON u.id=t.upstream_id WHERE t.id=?').get(grant.tool_id) as any;
         if(!tool || tool.risk!==grant.action_class || (grant.connection_id??null)!==tool.connection_id)throw httpError(400,'Grant must match tool risk and upstream account');
-        servers.add(tool.upstream_id);
+        servers.add(tool.upstream_id);if(!existing.has(grant.tool_id))newTools.push({upstream_id:tool.upstream_id});
         hub.db.prepare('INSERT INTO profile_grant VALUES(?,?,?,?)').run(id,grant.tool_id,grant.connection_id??null,grant.action_class);
       }
       // A server whose endpoint or account a management client changed gets grants only from the owner.
-      if(isDelegated(request)){const held=[...servers].filter(server=>grantRequired(hub,server));if(held.length)throw httpError(409,'The owner must grant this MCP server again before management can grant its tools.');}
+      if(isDelegated(request)){if(newTools.some(tool=>grantRequired(hub,tool.upstream_id)))throw httpError(409,'The owner must grant this MCP server again before management can grant its tools.');}
       // Only an explicit confirmation of a server clears its mark. A save from a stale page does not.
       else {
-        // A stale or unconfirmed save may not grant a changed server's tools, so the whole save is refused.
-        if([...servers].some(server=>grantRequired(hub,server)&&!body.confirm_server_ids?.includes(server)))throw httpError(409,'This MCP server was changed by management. Confirm it under Profiles before granting its tools.');
-        for(const server of servers)if(grantRequired(hub,server)){setGrantRequired(hub,server,false);clearManagedChanges(hub,server);}
+        // A stale or unconfirmed save may not add a tool of a server that needs review, so the whole save is refused.
+        // Tools already granted stay as they are, so a save that only keeps them goes through.
+        if(newTools.some(tool=>grantRequired(hub,tool.upstream_id)&&!body.confirm_server_ids?.includes(tool.upstream_id)))throw httpError(409,'This MCP server needs your review after a change or an import. Confirm it under Profiles before granting its tools.');
+        for(const server of servers)if(grantRequired(hub,server)&&body.confirm_server_ids?.includes(server)){setGrantRequired(hub,server,false);clearManagedChanges(hub,server);}
       }
       hub.db.prepare('DELETE FROM approval WHERE client_id IN (SELECT id FROM client WHERE profile_id=?)').run(id);
     })();hub.audit({principal:'owner',action:'profile.grants.update',resource:id});return {ok:true};

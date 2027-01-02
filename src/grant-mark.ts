@@ -3,9 +3,12 @@ import type {Hub} from './core.js';
 // A server whose endpoint or account a management client changed keeps no grants until the owner grants it again.
 // The mark is a setting, so it needs no schema change and it survives a restart.
 const prefix='grant_required:';
-export const grantRequired=(hub:Hub,upstreamId:string):boolean=>hub.setting(prefix+upstreamId)==='true';
-export function setGrantRequired(hub:Hub,upstreamId:string,on:boolean):void{
- if(on)hub.setSetting(prefix+upstreamId,'true');
+// The value is the reason: 'management' after a change by management, 'import' after a config import.
+export type GrantReason='management'|'import';
+export const grantReason=(hub:Hub,upstreamId:string):GrantReason|undefined=>{const value=hub.setting(prefix+upstreamId);return value===undefined?undefined:value==='import'?'import':'management';};
+export const grantRequired=(hub:Hub,upstreamId:string):boolean=>grantReason(hub,upstreamId)!==undefined;
+export function setGrantRequired(hub:Hub,upstreamId:string,on:boolean,reason:GrantReason='management'):void{
+ if(on)hub.setSetting(prefix+upstreamId,reason);
  else hub.db.prepare('DELETE FROM settings WHERE key=?').run(prefix+upstreamId);
 }
 // Upstream IDs that a delegated grant must not touch. Used as a SQL subquery.

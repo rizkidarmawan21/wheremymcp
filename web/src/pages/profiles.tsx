@@ -25,7 +25,7 @@ export function ProfilesPage() {
   const { open, close, confirm } = useDialogs()
   const query = useQuery(async () => {
     const [profiles, tools, clients] = await Promise.all([v1<{ profiles: Profile[] }>("profiles"), v1<{ tools: Tool[] }>("tools"), v1<{ clients: Client[] }>("clients")])
-    const grants = await Promise.all(profiles.profiles.map((profile) => v1<{ grants: Grant[]; review_servers: { id: string; name: string }[] }>(`profiles/${profile.id}`)))
+    const grants = await Promise.all(profiles.profiles.map((profile) => v1<{ grants: Grant[]; review_servers: { id: string; name: string; reason?: "management" | "import" }[] }>(`profiles/${profile.id}`)))
     return { profiles: profiles.profiles.map((profile, index) => ({ ...profile, grants: grants[index]!.grants, review: grants[index]!.review_servers })), tools: tools.tools, clients: clients.clients }
   })
   const saved = async (message: string) => {
@@ -136,7 +136,7 @@ export function ProfilesPage() {
   )
 }
 
-function Access({ profile, grants, tools, review, done }: { profile: Profile; grants: Grant[]; tools: Tool[]; review: { id: string; name: string }[]; done: () => Promise<void> }) {
+function Access({ profile, grants, tools, review, done }: { profile: Profile; grants: Grant[]; tools: Tool[]; review: { id: string; name: string; reason?: "management" | "import" }[]; done: () => Promise<void> }) {
   const { close } = useDialogs()
   // Unticked by default, so a save from a page that is out of date cannot clear the mark.
   const [confirmReview, setConfirmReview] = useState(false)
@@ -191,10 +191,12 @@ function Access({ profile, grants, tools, review, done }: { profile: Profile; gr
       )}
       {review.length > 0 && (
         <div className="space-y-2 rounded-md border border-warning p-3 text-sm">
-          <p>URL or account changed by management. Management cannot grant these servers until you do: select their tools, then tick the box to confirm.</p>
+          <p>These servers were changed by management or imported. Until you confirm them, management cannot grant their tools. Select their tools, then tick the box.</p>
           <ul className="list-disc pl-5">
             {review.map((server) => (
-              <li key={server.id}>{showHidden(server.name)}</li>
+              <li key={server.id}>
+                {showHidden(server.name)} <span className="text-muted-foreground">({server.reason === "import" ? "imported" : "changed by management"})</span>
+              </li>
             ))}
           </ul>
           <label className="flex items-center gap-2">

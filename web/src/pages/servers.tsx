@@ -61,18 +61,23 @@ async function enableTools(server: Server, allow_writes: boolean) {
   }
 }
 
-/** Adds every enabled tool of the given servers to the default profile and keeps its other access. */
-async function grantToDefault(serverIds: string[]) {
+/** Why a server needs review, in the owner's words. */
+const reviewReason = (server: Pick<Server, "grant_reason">) => (server.grant_reason === "import" ? "imported" : "changed by management")
+
+/** Adds every enabled tool of the given servers to the default profile and keeps its other access. Returns a note for each server held back. */
+async function grantToDefault(serverIds: string[]): Promise<string[]> {
   const [{ profiles }, { tools }, { upstreams }] = await Promise.all([
     v1<{ profiles: Profile[] }>("profiles"),
     v1<{ tools: Tool[] }>("tools"),
     v1<{ upstreams: Server[] }>("upstreams"),
   ])
   const profile = profiles.find((item) => item.is_default)
-  if (!profile) return
-  // A server whose URL or account management changed gets no grant here until the owner confirms it under Profiles.
+  if (!profile) return []
+  // A server that needs review gets no new grant here until the owner confirms it under Profiles. Its other servers still do.
   const held = upstreams.filter((server) => server.grant_required && serverIds.includes(server.id))
-  if (held.length) throw new Error(`${held.map((server) => server.name).join(", ")}: changed by management. Confirm it under Profiles before granting its tools.`)
+  const notes = held.map((server) => `${server.name}: ${reviewReason(server)}. Confirm it under Profiles to grant its tools.`)
+  const open = serverIds.filter((id) => !held.some((server) => server.id === id))
+  if (!open.length) return notes
   const { grants } = await v1<{ grants: Grant[] }>(`profiles/${profile.id}`)
   const byId = new Map(tools.map((tool) => [tool.id, tool]))
   const next = new Map<string, Grant>()
@@ -83,9 +88,10 @@ async function grantToDefault(serverIds: string[]) {
       next.set(tool.id, { tool_id: tool.id, connection_id: tool.connection_id, action_class: grant.action_class })
   }
   for (const tool of tools)
-    if (serverIds.includes(tool.upstream_id) && serverReady(tool))
+    if (open.includes(tool.upstream_id) && serverReady(tool))
       next.set(tool.id, { tool_id: tool.id, connection_id: tool.connection_id, action_class: tool.risk as Grant["action_class"] })
   await v1(`profiles/${profile.id}/grants`, "PUT", { grants: [...next.values()] })
+  return notes
 }
 
 /** What the Default profile can already reach among these servers' tools. A server without tools counts as empty. */
@@ -390,7 +396,8 @@ export function ServersPage() {
             if (trust)
               await attempt(async () => {
                 const { approved } = await enableTools(upstream, allow_writes)
-                if (grant) await grantToDefault([upstream.id])
+                const notes = grant ? await grantToDefault([upstream.id]) : []
+                if (notes.length) toast.warning(notes.join(" "))
                 toast.success(`${upstream.name} added with ${plural(approved, "tool")}.`)
               })
             else toast.success(`${upstream.name} added. Enable its tools when you are ready.`)
@@ -425,10 +432,16 @@ export function ServersPage() {
                   }
               })
             )
-            if (grant && done.length) await grantToDefault(done)
-            setSelected(new Set())
-            await query.reload()
-            if (failed.length) throw new Error(`${plural(total, "tool")} enabled. ${failed.join(" ")}`)
+            // One server that needs review is reported by name; the others are still granted and the list reloads.
+            let held: string[] = []
+            try {
+              if (grant && done.length) held = await grantToDefault(done)
+            } finally {
+              setSelected(new Set())
+              await query.reload()
+            }
+            const notes = [...failed, ...held]
+            if (notes.length) throw new Error(`${plural(total, "tool")} enabled. ${notes.join(" ")}`)
             close()
             toast.success(`${plural(total, "tool")} enabled.`)
           }}
@@ -566,8 +579,9 @@ export function ServersPage() {
                               {serverAddress(server)}
                             </p>
                             {server.grant_required && (
-                              <p className="text-xs text-warning">
-                                URL or account changed by management. Grant its tools again under Profiles.
+                              <p className="mt-1 max-w-[16rem] text-xs leading-snug whitespace-normal text-warning">
+                                {server.grant_reason === "import" ? "Imported. " : "URL or account changed by management. "}
+                                Its tools need your grant under Profiles.
                                 {server.managed_changes?.length ? showHidden(` Was ${server.managed_changes.map((change) => `${change.field} ${change.from}`).join(", ")}.`) : ""}
                               </p>
                             )}

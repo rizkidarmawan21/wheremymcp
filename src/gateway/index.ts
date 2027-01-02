@@ -8,7 +8,7 @@ import safeRegex from 'safe-regex2';
 import {z} from 'zod';
 import type {Hub} from '../core.js';
 import {safeFetch,validateTarget} from './network.js';
-import {setGrantRequired,grantRequired,managedChanges,recordManagedChanges,clearManagedChanges} from '../grant-mark.js';
+import {setGrantRequired,grantRequired,grantReason,managedChanges,recordManagedChanges,clearManagedChanges} from '../grant-mark.js';
 import {listManagementTools,callManagementTool,isManagementTool,isDelegated,verifyOwnerStepUp,assertDelegation,assertManagementApproved,managementApprovals} from '../management.js';
 import {isStdio,launchSchema,launchSecrets,metadataSecrets,ProcessPool,redactSecrets,savedValue,secretReference,StartError,startTimeout,type Launch} from './stdio.js';
 import {gatewayToolName} from '../names.js';
@@ -110,7 +110,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
  app.addHook('onClose',()=>pool.shutdown());
  // Never returns values of environment variables; a management client sees no arguments either, since they can hold secrets.
  const publicUpstream=(u:Upstream,req:FastifyRequest)=>{
-  const {launch:sealed,...stored}=u,row={...stored,chat_confirm:chatConfirmOn(hub,u.id),grant_required:grantRequired(hub,u.id),managed_changes:managedChanges(hub,u.id)},allowed_private_ips=JSON.parse(u.allowed_private_ips) as string[];if(!sealed)return {...row,allowed_private_ips};
+  const {launch:sealed,...stored}=u,row={...stored,chat_confirm:chatConfirmOn(hub,u.id),grant_required:grantRequired(hub,u.id),grant_reason:grantReason(hub,u.id),managed_changes:managedChanges(hub,u.id)},allowed_private_ips=JSON.parse(u.allowed_private_ips) as string[];if(!sealed)return {...row,allowed_private_ips};
   const launch=launchOf(u);return {...row,allowed_private_ips,launch:isDelegated(req)?{command:launch.command}:{command:launch.command,args:launch.args,env:Object.keys(launch.env)}};
  };
  const sameBinding=(a:Upstream,b:Upstream)=>a.url===b.url&&a.connection_id===b.connection_id&&a.allowed_private_ips===b.allowed_private_ips&&(a.launch??null)===(b.launch??null);

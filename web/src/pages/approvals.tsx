@@ -79,6 +79,8 @@ function WaitingCalls() {
   // Every request keeps the place it had when it first showed, so no card moves under the pointer. Updates reuse the place.
   const seen = useRef(new Map<string, Entry>())
   const [decided, setDecided] = useState<Record<string, string>>({})
+  // What the owner did to a management request on this page, so its card changes at once, before the next refresh.
+  const [outcome, setOutcome] = useState<Record<string, "approved" | "rejected" | "withdrawn">>({})
   const listed = new Set<string>()
   for (const call of query.data?.requests ?? []) {
     seen.current.set(call.id, { kind: "call", call })
@@ -100,8 +102,7 @@ function WaitingCalls() {
 
   const decideManagement = async (call: ManagementCall, action: "approve" | "reject" | "withdraw") => {
     await v1(`management/approvals/${call.id}/${action === "approve" ? "approve" : "reject"}`, "POST")
-    const message = { approve: "Approved. Ask the agent to repeat the same call within 5 minutes.", reject: "Rejected.", withdraw: "Withdrawn. The agent cannot use this approval." }
-    setDecided((previous) => ({ ...previous, [call.id]: message[action] }))
+    setOutcome((previous) => ({ ...previous, [call.id]: action === "approve" ? "approved" : action === "withdraw" ? "withdrawn" : "rejected" }))
     await reload()
   }
 
@@ -127,6 +128,8 @@ function WaitingCalls() {
               const call = entry.call
               const title = `${managementTitle[call.operation] ?? call.operation}: ${call.target}`
               const rows = call.changed ? call.current_details ?? [] : call.details
+              const done = outcome[id]
+              const approved = done === "approved" || (!done && call.status === "approved")
               return (
                 <Card key={id} role="group" aria-label={showHidden(title)}>
                   <CardHeader>
@@ -140,7 +143,7 @@ function WaitingCalls() {
                   </CardHeader>
                   <CardContent className="space-y-3">
                     <p className="text-sm">{managementWhat[call.operation] ?? "A management change."}</p>
-                    {call.changed && (
+                    {call.changed && !done && (
                       <p className="text-sm text-warning">
                         The target changed after this request was made, so it cannot be approved. The values below are the current ones. Dismiss the request; the agent then repeats the call.
                       </p>
@@ -153,15 +156,17 @@ function WaitingCalls() {
                         </Fragment>
                       ))}
                     </dl>
-                    {!listed.has(id) || state ? (
-                      <p className="text-sm text-muted-foreground">{state ?? "No longer waiting. It expired or was decided elsewhere."}</p>
-                    ) : call.changed ? (
+                    {done === "rejected" || done === "withdrawn" ? (
+                      <p className="text-sm text-muted-foreground">{done === "withdrawn" ? "Withdrawn. The agent cannot use this approval." : "Rejected."}</p>
+                    ) : !listed.has(id) && !done ? (
+                      <p className="text-sm text-muted-foreground">No longer waiting. It expired or was decided elsewhere.</p>
+                    ) : call.changed && !done ? (
                       <div className="flex flex-wrap justify-end gap-2">
                         <ActionButton variant="outline" action={() => decideManagement(call, "reject")}>
                           Dismiss
                         </ActionButton>
                       </div>
-                    ) : call.status === "approved" ? (
+                    ) : approved ? (
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-sm">Approved. The agent can use it once, for 5 minutes.</p>
                         <ActionButton variant="outline" action={() => decideManagement(call, "withdraw")}>

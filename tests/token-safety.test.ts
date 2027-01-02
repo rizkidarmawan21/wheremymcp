@@ -168,7 +168,7 @@ test('a server a management client repointed gets no grants from management unti
  f.hub.db.prepare("UPDATE upstream SET status='active' WHERE id=?").run(server.id);
  const profile=defaultProfile(f.hub);
  f.hub.db.prepare('INSERT INTO profile_grant(profile_id,tool_id,connection_id,action_class) VALUES(?,?,NULL,?)').run(profile,toolId,'read');
- const mark=()=>f.hub.setting('grant_required:'+server.id)==='true';
+ const mark=()=>f.hub.setting('grant_required:'+server.id)!==undefined;
  // First repoint by management: grants dropped, mark set.
  assert.equal((await manager.callTool({name:'server_update',arguments:{id:server.id,url:'https://8.8.8.8/mcp?x'}})).isError,true,'query strings are refused');
  assert.equal((await manager.callTool({name:'server_update',arguments:{id:server.id,url:'https://8.8.4.4/mcp'}})).isError,undefined);
@@ -212,7 +212,7 @@ test('a config import marks each imported server, so its grants wait for the own
  f.hub.db.prepare("DELETE FROM settings WHERE key=?").run('grant_required:'+server.id);
  f.hub.db.prepare('DELETE FROM upstream WHERE id=?').run(server.id);
  await importConfig(f.hub,{...config,profiles:[],connections:[],tools:[],grants:[],skills:[]});
- assert.equal(f.hub.setting('grant_required:'+server.id),'true');
+ assert.equal(f.hub.setting('grant_required:'+server.id),'import','an imported server is marked as an import, not a change by management');
 });
 
 test('a request whose target was renamed is flagged, cannot be approved, and a repeat call makes a new request with the new values',async t=>{
@@ -295,4 +295,31 @@ test('the first value of each field is kept when management changes it again, so
  assert.equal((await manager.callTool({name:'server_delete',arguments:{id:server.id,confirm:true}})).isError,true);
  const card=(await f.owner('GET','/api/v1/approvals/pending')).json().management[0];
  assert.match(card.details.find((row:any)=>row.label==='Changed by management').value,/^name was Alpha$/);
+});
+
+test('a marked server keeps its existing grants; only a new tool of it is refused until the owner confirms',async t=>{
+ const f=await fixture(t);
+ const {setGrantRequired}=await import('../src/grant-mark.js');
+ const server=(await f.owner('POST','/api/v1/upstreams',{name:'Kept grants',url:'https://8.8.8.8/mcp'})).json().upstream;
+ const tool=(id:string)=>{f.hub.db.prepare("INSERT INTO tool(id,upstream_id,name,gateway_name,input_schema,fingerprint,approved_fingerprint,risk,enabled) VALUES(?,?,?,?,'{}','fp','fp','read',1)").run(id,server.id,'read_'+id.slice(0,6),'gw-'+id);return id;};
+ const first=tool(randomUUID()),second=tool(randomUUID());
+ assert.equal((await f.owner('PUT',`/api/v1/profiles/${defaultProfile(f.hub)}/grants`,{grants:[{tool_id:first,action_class:'read'}]})).statusCode,200);
+ setGrantRequired(f.hub,server.id,true,'import');
+ // Keeping the existing grant goes through; adding a tool of the marked server does not.
+ assert.equal((await f.owner('PUT',`/api/v1/profiles/${defaultProfile(f.hub)}/grants`,{grants:[{tool_id:first,action_class:'read'}]})).statusCode,200);
+ assert.equal(f.hub.setting('grant_required:'+server.id),'import');
+ const added=await f.owner('PUT',`/api/v1/profiles/${defaultProfile(f.hub)}/grants`,{grants:[{tool_id:first,action_class:'read'},{tool_id:second,action_class:'read'}]});
+ assert.equal(added.statusCode,409);
+ assert.equal(f.hub.db.prepare('SELECT count(*) FROM profile_grant').pluck().get(),1,'the refused save leaves the grant as it was');
+ assert.equal((await f.owner('PUT',`/api/v1/profiles/${defaultProfile(f.hub)}/grants`,{grants:[{tool_id:first,action_class:'read'},{tool_id:second,action_class:'read'}],confirm_server_ids:[server.id]})).statusCode,200);
+ assert.equal(f.hub.setting('grant_required:'+server.id),undefined,'the confirmation clears the mark');
+});
+
+test('an owner rename keeps the prior value that management recorded, for the owner to read',async t=>{
+ const f=await fixture(t),issued=await f.issue(['read','write','delete']),manager=await f.connect(issued.token);
+ const server=(await f.owner('POST','/api/v1/upstreams',{name:'Alpha',url:'https://8.8.8.8/mcp'})).json().upstream;
+ assert.equal((await manager.callTool({name:'server_update',arguments:{id:server.id,name:'Beta'}})).isError,undefined);
+ assert.equal((await f.owner('PATCH',`/api/v1/upstreams/${server.id}`,{name:'Owner name'})).statusCode,200);
+ const listed=(await f.owner('GET','/api/v1/upstreams')).json().upstreams.find((row:any)=>row.id===server.id);
+ assert.deepEqual(listed.managed_changes.map((change:any)=>[change.field,change.from]),[['name','Alpha']]);
 });
