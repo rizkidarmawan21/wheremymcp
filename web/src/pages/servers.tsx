@@ -467,6 +467,12 @@ export function ServersPage() {
                             <p className="truncate font-mono text-xs text-muted-foreground" title={serverAddress(server)}>
                               {serverAddress(server)}
                             </p>
+                            {server.grant_required && (
+                              <p className="text-xs text-warning">
+                                URL or account changed by management. Grant its tools again under Profiles.
+                                {server.managed_changes?.length ? ` Was ${server.managed_changes.map((change) => `${change.field} ${change.from}`).join(", ")}.` : ""}
+                              </p>
+                            )}
                           </TableCell>
                           <TableCell>
                             <ServerStatus status={server.status} />

@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { Hub, hashToken, httpError, SCHEMA_VERSION, type OwnerGuard } from './core.js';
 import {managementScopes,verifyOwnerStepUp,isDelegated,assertDelegation,assertManagementApproved,clearManagementApprovals,clearManagementRequests} from './management.js';
-import {grantRequired,grantRequiredSql,setGrantRequired} from './grant-mark.js';
+import {grantRequired,grantRequiredSql,setGrantRequired,clearManagedChanges} from './grant-mark.js';
 import {clientKinds,clientConfig} from './clients.js';
 import {pendingApprovals} from './gateway/pending.js';
 import {acceptClientToken,acceptedToken,chatQuestions,markClientToken,ownerToken,tokenOrigin,tokenVersion,undoClientToken} from './gateway/chat-confirm.js';
@@ -24,11 +24,12 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
   });
   app.get('/api/v1/profiles/:id',route,async(request)=>{
     const id=params(request);const profile=hub.db.prepare('SELECT * FROM profile WHERE id=?').get(id);if(!profile)throw httpError(404,'Profile not found');
-    return {...profile,profile,grants:hub.db.prepare('SELECT * FROM profile_grant WHERE profile_id=?').all(id)};
+    // Servers whose grants the owner must save again after a change by management.
+    return {...profile,profile,grants:hub.db.prepare('SELECT * FROM profile_grant WHERE profile_id=?').all(id),review_servers:hub.db.prepare(`SELECT id,name FROM upstream WHERE id IN (${grantRequiredSql}) ORDER BY name`).all()};
   });
   app.put('/api/v1/profiles/:id/grants',route,async(request)=>{
     const id=params(request);if(!hub.db.prepare('SELECT id FROM profile WHERE id=?').get(id))throw httpError(404,'Profile not found');
-    const body=z.object({grants:z.array(z.object({tool_id:idSchema,connection_id:idSchema.nullable().optional(),action_class:z.enum(['read','write','delete'])}).strict()).max(5000)}).strict().parse(request.body);
+    const body=z.object({grants:z.array(z.object({tool_id:idSchema,connection_id:idSchema.nullable().optional(),action_class:z.enum(['read','write','delete'])}).strict()).max(5000),confirm_server_ids:z.array(idSchema).max(128).optional()}).strict().parse(request.body);
     hub.db.transaction(()=>{
       hub.db.prepare('DELETE FROM profile_grant WHERE profile_id=?').run(id);const seen=new Set<string>(),servers=new Set<string>();
       for(const grant of body.grants){
@@ -40,7 +41,8 @@ export async function registerAdmin(app:FastifyInstance,hub:Hub,guard:OwnerGuard
       }
       // A server whose endpoint or account a management client changed gets grants only from the owner.
       if(isDelegated(request)){const held=[...servers].filter(server=>grantRequired(hub,server));if(held.length)throw httpError(409,'The owner must grant this MCP server again before management can grant its tools.');}
-      else for(const server of servers)setGrantRequired(hub,server,false);
+      // Only an explicit confirmation of a server clears its mark. A save from a stale page does not.
+      else for(const server of servers)if(grantRequired(hub,server)&&body.confirm_server_ids?.includes(server)){setGrantRequired(hub,server,false);clearManagedChanges(hub,server);}
       hub.db.prepare('DELETE FROM approval WHERE client_id IN (SELECT id FROM client WHERE profile_id=?)').run(id);
     })();hub.audit({principal:'owner',action:'profile.grants.update',resource:id});return {ok:true};
   });

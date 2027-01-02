@@ -3,6 +3,7 @@ import type {FastifyInstance,FastifyRequest,HTTPMethods} from 'fastify';
 import {Server,createMcpHandler,type Tool,type CallToolResult} from '@modelcontextprotocol/server';
 import {z} from 'zod';
 import {Hub,hashToken,httpError,type OwnerGuard} from './core.js';
+import {managedChanges} from './grant-mark.js';
 import {clientKinds} from './clients.js';
 import {managementBucketFull,tokenOrigin} from './gateway/chat-confirm.js';
 
@@ -124,17 +125,24 @@ const approvalKey=(requester:string,operation:string,input:unknown)=>createHash(
 export function describeOperation(hub:Hub,operation:string,input:any):{targetId:string|null;target:string;details:Detail[]}{
  const row=(table:string,cols:string)=>hub.db.prepare(`SELECT ${cols} FROM ${table} WHERE id=?`).get(input.id) as any;
  const profileName=(id:string|undefined)=>id===undefined?'none':((hub.db.prepare('SELECT name FROM profile WHERE id=?').pluck().get(id) as string|undefined)??'(not found)');
- if(operation==='server_delete'){const u=row('upstream','name,url');const name=u?.name??'(not found)';return {targetId:input.id,target:name,details:[{label:'Server',value:name},{label:'URL',value:u?.url??'(not found)'},{label:'ID',value:input.id}]};}
+ if(operation==='server_delete'){
+  const u=row('upstream','name,url');const name=u?.name??'(not found)';
+  const details:Detail[]=[{label:'Server',value:name},{label:'URL',value:u?.url??'(not found)'},{label:'ID',value:input.id}];
+  // What management changed before this request, with the value it had before.
+  const changes=managedChanges(hub,input.id);if(changes.length)details.push({label:'Changed by management',value:changes.map(change=>`${change.field} was ${change.from}`).join('; ')});
+  return {targetId:input.id,target:name,details};
+ }
  if(operation==='profile_delete'){const p=row('profile','name');const name=p?.name??'(not found)';const clients=hub.db.prepare('SELECT count(*) FROM client WHERE profile_id=?').pluck().get(input.id) as number;return {targetId:input.id,target:name,details:[{label:'Profile',value:name},{label:'ID',value:input.id},{label:'Clients using it',value:String(clients)},{label:'Clients move to',value:profileName(input.replacement_profile_id)}]};}
  if(operation==='client_create')return {targetId:null,target:String(input.name),details:[{label:'Name',value:String(input.name)},{label:'Kind',value:String(input.kind)},{label:'Profile',value:profileName(input.profile_id)},{label:'Expires',value:input.ttl_days===undefined?'never':`in ${input.ttl_days} days`}]};
  const c=row('client','name,kind,status');const name=c?.name??'(not found)';
  return {targetId:input.id,target:name,details:[{label:'Client',value:name},{label:'Kind',value:c?.kind??'-'},{label:'Status',value:c?.status??'-'},{label:'ID',value:input.id}]};
 }
 const snapshotOf=(described:{targetId:string|null;details:Detail[]})=>JSON.stringify([described.targetId,described.details]);
-// Checks one request against the database again. A changed target is flagged and can no longer be approved.
+// Checks one request against the database again. A changed target is flagged and stays flagged, so the card never changes shape under the pointer.
 function revalidate(hub:Hub,entry:ManagementApproval):void{
  const current=describeOperation(hub,entry.operation,entry.input);
- entry.changed=snapshotOf(current)!==entry.snapshot;entry.currentDetails=entry.changed?current.details:null;
+ if(snapshotOf(current)!==entry.snapshot)entry.changed=true;
+ entry.currentDetails=entry.changed?current.details:null;
 }
 export function clearManagementApprovals(hub:Hub):void{managementApprovalStores.get(hub)?.clear();}
 // A client whose token was revoked or replaced: its waiting and approved requests go with it.

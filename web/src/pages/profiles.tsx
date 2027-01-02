@@ -25,8 +25,8 @@ export function ProfilesPage() {
   const { open, close, confirm } = useDialogs()
   const query = useQuery(async () => {
     const [profiles, tools, clients] = await Promise.all([v1<{ profiles: Profile[] }>("profiles"), v1<{ tools: Tool[] }>("tools"), v1<{ clients: Client[] }>("clients")])
-    const grants = await Promise.all(profiles.profiles.map((profile) => v1<{ grants: Grant[] }>(`profiles/${profile.id}`)))
-    return { profiles: profiles.profiles.map((profile, index) => ({ ...profile, grants: grants[index]!.grants })), tools: tools.tools, clients: clients.clients }
+    const grants = await Promise.all(profiles.profiles.map((profile) => v1<{ grants: Grant[]; review_servers: { id: string; name: string }[] }>(`profiles/${profile.id}`)))
+    return { profiles: profiles.profiles.map((profile, index) => ({ ...profile, grants: grants[index]!.grants, review: grants[index]!.review_servers })), tools: tools.tools, clients: clients.clients }
   })
   const saved = async (message: string) => {
     close()
@@ -101,7 +101,7 @@ export function ProfilesPage() {
                       <div className="flex flex-wrap gap-2">
                         <Button
                           size="sm"
-                          onClick={() => open({ title: `Tools of ${profile.name}`, wide: true, body: <Access profile={profile} grants={profile.grants} tools={tools} done={() => saved("Access saved.")} /> })}
+                          onClick={() => open({ title: `Tools of ${profile.name}`, wide: true, body: <Access profile={profile} grants={profile.grants} tools={tools} review={profile.review ?? []} done={() => saved("Access saved.")} /> })}
                         >
                           Edit tools
                         </Button>
@@ -136,8 +136,10 @@ export function ProfilesPage() {
   )
 }
 
-function Access({ profile, grants, tools, done }: { profile: Profile; grants: Grant[]; tools: Tool[]; done: () => Promise<void> }) {
+function Access({ profile, grants, tools, review, done }: { profile: Profile; grants: Grant[]; tools: Tool[]; review: { id: string; name: string }[]; done: () => Promise<void> }) {
   const { close } = useDialogs()
+  // Unticked by default, so a save from a page that is out of date cannot clear the mark.
+  const [confirmReview, setConfirmReview] = useState(false)
   const [selected, setSelected] = useState(() => {
     const byId = new Map(tools.map((tool) => [tool.id, tool]))
     return new Set(grants.filter((grant) => byId.has(grant.tool_id) && matches(grant, byId.get(grant.tool_id)!)).map((grant) => grant.tool_id))
@@ -186,6 +188,20 @@ function Access({ profile, grants, tools, done }: { profile: Profile; grants: Gr
       </div>
       {available.length < tools.length && (
         <p className="text-muted-foreground">{plural(tools.length - available.length, "tool is", "tools are")} not enabled yet. Enable them under MCP servers to use them here.</p>
+      )}
+      {review.length > 0 && (
+        <div className="space-y-2 rounded-md border border-warning p-3 text-sm">
+          <p>URL or account changed by management. Management cannot grant these servers until you do: select their tools, then tick the box to confirm.</p>
+          <ul className="list-disc pl-5">
+            {review.map((server) => (
+              <li key={server.id}>{showHidden(server.name)}</li>
+            ))}
+          </ul>
+          <label className="flex items-center gap-2">
+            <Checkbox checked={confirmReview} onCheckedChange={(value) => setConfirmReview(value === true)} />
+            I checked these servers
+          </label>
+        </div>
       )}
       <ul className="divide-y rounded-lg border">
         {shown.map(({ all, visible }) => {
@@ -244,7 +260,10 @@ function Access({ profile, grants, tools, done }: { profile: Profile; grants: Gr
             action={async () => {
               if (selected.size > 5000) throw new Error("A profile can hold up to 5,000 tools.")
               const chosen = tools.filter((tool) => selected.has(tool.id))
-              await v1(`profiles/${profile.id}/grants`, "PUT", { grants: chosen.map((tool) => ({ tool_id: tool.id, connection_id: tool.connection_id ?? null, action_class: tool.risk })) })
+              await v1(`profiles/${profile.id}/grants`, "PUT", {
+                grants: chosen.map((tool) => ({ tool_id: tool.id, connection_id: tool.connection_id ?? null, action_class: tool.risk })),
+                ...(confirmReview && review.length ? { confirm_server_ids: review.map((server) => server.id) } : {}),
+              })
               await done()
             }}
           >

@@ -186,9 +186,16 @@ test('a server a management client repointed gets no grants from management unti
  assert.equal(cloned.isError,undefined,text(cloned));
  assert.equal(f.hub.db.prepare("SELECT count(*) FROM profile_grant pg JOIN profile p ON p.id=pg.profile_id WHERE p.name='Cloned by management'").pluck().get(),0,'a delegated clone skips the server');
  // The owner's own grant clears the mark, and management may grant again after that.
- const ownerGrant=await f.owner('PUT',`/api/v1/profiles/${profile}/grants`,{grants:[{tool_id:toolId,action_class:'read'}]});
+ // The owner's page is shown in the review list, and a stale save without the confirmation keeps the mark.
+ assert.equal((await f.owner('GET',`/api/v1/profiles/${profile}`)).json().review_servers.map((row:any)=>row.id).includes(server.id),true);
+ assert.equal((await f.owner('GET','/api/v1/upstreams')).json().upstreams.find((row:any)=>row.id===server.id).grant_required,true);
+ const stale=await f.owner('PUT',`/api/v1/profiles/${profile}/grants`,{grants:[{tool_id:toolId,action_class:'read'}]});
+ assert.equal(stale.statusCode,200,stale.body);
+ assert.equal(mark(),true,'a save without the confirmation does not clear the mark');
+ // The owner's confirmation of that server clears the mark and the change record.
+ const ownerGrant=await f.owner('PUT',`/api/v1/profiles/${profile}/grants`,{grants:[{tool_id:toolId,action_class:'read'}],confirm_server_ids:[server.id]});
  assert.equal(ownerGrant.statusCode,200,ownerGrant.body);
- assert.equal(mark(),false,'the owner grant clears the mark');
+ assert.equal(mark(),false,'the owner confirmation clears the mark');
  // A repoint after that sets the mark again, so the owner's older grant does not carry over.
  assert.equal((await manager.callTool({name:'server_update',arguments:{id:server.id,url:'https://8.8.4.4/mcp'}})).isError,undefined);
  assert.equal(mark(),true);
@@ -257,4 +264,23 @@ test('requests and approvals of a management client end with its revoke or rotat
  await f.owner('POST',`/api/v1/management/approvals/${pending.id}/approve`);
  assert.equal((await f.owner('POST','/api/v1/management/clients/'+(await f.owner('GET','/api/v1/management/clients')).json().clients.find((c:any)=>c.name==='Manager'&&c.id!==issued.client.id)?.id+'/revoke')).statusCode,200);
  assert.equal(f.hub.db.prepare("SELECT count(*) FROM audit_event WHERE action='management.approval.withdraw'").pluck().get(),1);
+});
+
+test('a sticky changed flag stays after the target is restored, and a card shows what management changed before the request',async t=>{
+ const f=await fixture(t),issued=await f.issue(['read','write','delete']),manager=await f.connect(issued.token);
+ const server=(await f.owner('POST','/api/v1/upstreams',{name:'Original name',url:'https://8.8.8.8/mcp'})).json().upstream;
+ // Management renames the server before the request: the card shows the old name.
+ assert.equal((await manager.callTool({name:'server_update',arguments:{id:server.id,name:'Renamed by manager'}})).isError,undefined);
+ assert.equal((await manager.callTool({name:'server_delete',arguments:{id:server.id,confirm:true}})).isError,true);
+ const card=(await f.owner('GET','/api/v1/approvals/pending')).json().management[0];
+ assert.equal(card.changed,false);
+ const changed=card.details.find((row:any)=>row.label==='Changed by management');
+ assert.ok(changed,'the card names the management change');assert.match(changed.value,/name was Original name/);
+ // A rename after the request flags it; restoring the name does not unflag it.
+ assert.equal((await f.owner('PATCH',`/api/v1/upstreams/${server.id}`,{name:'Someone else'})).statusCode,200);
+ assert.equal((await f.owner('GET','/api/v1/approvals/pending')).json().management[0].changed,true);
+ assert.equal((await f.owner('PATCH',`/api/v1/upstreams/${server.id}`,{name:'Renamed by manager'})).statusCode,200);
+ const sticky=(await f.owner('GET','/api/v1/approvals/pending')).json().management[0];
+ assert.equal(sticky.changed,true,'the flag stays once set');
+ assert.equal((await f.owner('POST',`/api/v1/management/approvals/${sticky.id}/approve`)).statusCode,409);
 });

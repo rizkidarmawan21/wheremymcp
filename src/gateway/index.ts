@@ -8,7 +8,7 @@ import safeRegex from 'safe-regex2';
 import {z} from 'zod';
 import type {Hub} from '../core.js';
 import {safeFetch,validateTarget} from './network.js';
-import {setGrantRequired} from '../grant-mark.js';
+import {setGrantRequired,grantRequired,managedChanges,recordManagedChanges,clearManagedChanges} from '../grant-mark.js';
 import {listManagementTools,callManagementTool,isManagementTool,isDelegated,verifyOwnerStepUp,assertDelegation,assertManagementApproved,managementApprovals} from '../management.js';
 import {isStdio,launchSchema,launchSecrets,metadataSecrets,ProcessPool,redactSecrets,savedValue,secretReference,StartError,startTimeout,type Launch} from './stdio.js';
 import {gatewayToolName} from '../names.js';
@@ -110,7 +110,7 @@ export async function registerGateway(app:FastifyInstance,hub:Hub,requireOwner:p
  app.addHook('onClose',()=>pool.shutdown());
  // Never returns values of environment variables; a management client sees no arguments either, since they can hold secrets.
  const publicUpstream=(u:Upstream,req:FastifyRequest)=>{
-  const {launch:sealed,...stored}=u,row={...stored,chat_confirm:chatConfirmOn(hub,u.id)},allowed_private_ips=JSON.parse(u.allowed_private_ips) as string[];if(!sealed)return {...row,allowed_private_ips};
+  const {launch:sealed,...stored}=u,row={...stored,chat_confirm:chatConfirmOn(hub,u.id),grant_required:grantRequired(hub,u.id),managed_changes:managedChanges(hub,u.id)},allowed_private_ips=JSON.parse(u.allowed_private_ips) as string[];if(!sealed)return {...row,allowed_private_ips};
   const launch=launchOf(u);return {...row,allowed_private_ips,launch:isDelegated(req)?{command:launch.command}:{command:launch.command,args:launch.args,env:Object.keys(launch.env)}};
  };
  const sameBinding=(a:Upstream,b:Upstream)=>a.url===b.url&&a.connection_id===b.connection_id&&a.allowed_private_ips===b.allowed_private_ips&&(a.launch??null)===(b.launch??null);
@@ -324,6 +324,10 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
   assertDelegation(hub,req);
   hub.db.prepare('UPDATE upstream SET name=?,url=?,connection_id=?,status=?,allowed_private_ips=?,timeout_ms=?,write_policy=? WHERE id=?').run(name,url,connectionId??null,status,JSON.stringify(allowed),timeout,policy,u.id);
   // A management change of endpoint or account leaves the profiles' grants behind, so a repointed server gets no calls until the owner grants it again.
+  if(isDelegated(req)&&(name!==u.name||urlChanged||connectionChanged)){
+    const accountName=(id:string|null)=>id?(hub.db.prepare('SELECT alias FROM connection WHERE id=?').pluck().get(id) as string|undefined)??'(removed)':'none';
+    recordManagedChanges(hub,u.id,[...(name!==u.name?[{field:'name' as const,from:u.name}]:[]),...(urlChanged?[{field:'URL' as const,from:u.url}]:[]),...(connectionChanged?[{field:'account' as const,from:accountName(u.connection_id)}]:[])]);
+  }
   if(isDelegated(req)&&(urlChanged||connectionChanged)){hub.db.prepare('DELETE FROM profile_grant WHERE tool_id IN (SELECT id FROM tool WHERE upstream_id=?)').run(u.id);setGrantRequired(hub,u.id,true);audit('upstream.grants_dropped',u.id,'success','endpoint_or_account_changed_by_management');}
   if(launchChanged){hub.db.prepare('UPDATE upstream SET launch=? WHERE id=?').run(launch,u.id);audit('upstream.command',u.id);}
   if(urlChanged||allowedChanged||launchChanged)hub.setSetting('import_requires_refresh:'+u.id,'true');
@@ -349,7 +353,7 @@ async function refresh(u:Upstream,req:FastifyRequest,{reenable=false}:{reenable?
  });
  app.delete('/api/v1/upstreams/:id',{preHandler:requireOwner},async req=>{
   assertManagementApproved(req);const u=getUpstream(identifier(req));
-  setChatConfirm(hub,u.id,false);setGrantRequired(hub,u.id,false);
+  setChatConfirm(hub,u.id,false);setGrantRequired(hub,u.id,false);clearManagedChanges(hub,u.id);
   hub.db.prepare('DELETE FROM upstream WHERE id=?').run(u.id);
   hub.db.prepare('DELETE FROM settings WHERE key IN (?,?)').run(`import_requires_refresh:${u.id}`,`import_pending:${u.id}`);
   breakers.delete(u.id);audit('upstream.delete',u.id);return {deleted:true};
