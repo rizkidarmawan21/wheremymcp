@@ -31,6 +31,8 @@ export interface FieldSpec {
   maxLength?: number
   /** Hides the field, and drops its value, until the form state matches. */
   when?: (values: Record<string, unknown>) => boolean
+  /** Shows a switch or checkbox as locked. */
+  disabled?: boolean
 }
 
 export const initialValues = (fields: FieldSpec[]): Record<string, unknown> =>
@@ -151,6 +153,7 @@ export function Form({
                 <Control
                   {...common}
                   checked={!!values[field.name]}
+                  disabled={field.disabled}
                   onCheckedChange={(checked: boolean | "indeterminate") => set(field.name, checked === true)}
                 />
                 <FieldContent>
